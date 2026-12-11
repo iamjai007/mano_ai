@@ -1,0 +1,13 @@
+out
+dist
+node_modules
+.vscode-test/
+*.vsix
+*.log
+*.exe
+vscode-extension/out/
+vscode-extension/node_modules/
+vscode-extension/*.vsix
+mano-code/.cache/
+mano-code/dist/
+mc.jpg

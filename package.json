@@ -1,0 +1,60 @@
+{
+  "name": "mano-ai",
+  "productName": "Mano AI",
+  "version": "1.0.0",
+  "description": "Mano AI — Autonomous offline AI coding agent desktop app",
+  "main": "out/main.js",
+  "scripts": {
+    "compile": "node ./node_modules/typescript/bin/tsc -p ./",
+    "start": "node ./node_modules/electron/cli.js .",
+    "dev": "node ./node_modules/typescript/bin/tsc -p ./ && node ./node_modules/electron/cli.js .",
+    "build:win": "node ./node_modules/typescript/bin/tsc -p ./ && node ./node_modules/electron-builder/cli.js --win --x64",
+    "build:ide": "node mano-code/scripts/build-mano-code.js"
+  },
+  "devDependencies": {
+    "@types/electron": "^1.6.10",
+    "@types/node": "18.x",
+    "electron": "^31.1.0",
+    "electron-builder": "^24.9.1",
+    "typescript": "^5.4.5"
+  },
+  "dependencies": {
+    "monaco-editor": "^0.50.0"
+  },
+  "build": {
+    "appId": "com.manoai.desktop",
+    "productName": "Mano AI",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "out/**/*",
+      "renderer/**/*",
+      "node_modules/monaco-editor/min/**/*",
+      "node_modules/monaco-editor/min-maps/**/*",
+      "assets/**/*"
+    ],
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        {
+          "target": "dir",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true
+    }
+  }
+}

@@ -1,0 +1,202 @@
+{
+  "name": "mano-ai",
+  "displayName": "Mano AI — Unrestricted Autonomous Agent",
+  "description": "Antigravity-style autonomous local coding IDE assistant inside VS Code powered by Ollama: unlimited rolling context compaction, zero-refusal uncensored routing, 25 native workspace/browser/terminal/LSP tools + MCP, Ctrl+Alt+K, Ghost Text FIM, checkpoints & native vscode.diff.",
+  "version": "1.0.0",
+  "publisher": "mano-ai",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "AI",
+    "Programming Languages",
+    "Chat",
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "mano-ai-sidebar",
+          "title": "Mano AI",
+          "icon": "media/mano-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "mano-ai-sidebar": [
+        {
+          "type": "webview",
+          "id": "mano-ai.chatView",
+          "name": "Composer"
+        }
+      ]
+    },
+    "commands": [
+      { "command": "mano-ai.openChat", "title": "Mano AI: Open Composer Sidebar" },
+      { "command": "mano-ai.newSession", "title": "New Chat Session", "icon": "$(add)" },
+      { "command": "mano-ai.compactContext", "title": "Compact Context Memory", "icon": "$(fold)" },
+      { "command": "mano-ai.pullModel", "title": "Pull Ollama Model…", "icon": "$(cloud-download)" },
+      { "command": "mano-ai.toggleFim", "title": "Mano AI: Toggle Ghost Text FIM Autocomplete" },
+      { "command": "mano-ai.askAI", "title": "Mano AI: Ask About Selection / Prompt" },
+      { "command": "mano-ai.sendSelectionToChat", "title": "Mano AI: Send Selection Range to Chat" },
+      { "command": "mano-ai.inlineEdit", "title": "Mano AI: Inline AI Edit Selection" },
+      { "command": "mano-ai.chatWithFile", "title": "Mano AI: Analyze Active File" },
+      { "command": "mano-ai.explainCode", "title": "Mano AI: Explain Selection" },
+      { "command": "mano-ai.refactorCode", "title": "Mano AI: Refactor Selection" },
+      { "command": "mano-ai.fixCode", "title": "Mano AI: Fix Bugs & Diagnostics" },
+      { "command": "mano-ai.writeTests", "title": "Mano AI: Write & Run Tests" },
+      { "command": "mano-ai.addDocs", "title": "Mano AI: Add Documentation" }
+    ],
+    "keybindings": [
+      {
+        "command": "mano-ai.askAI",
+        "key": "ctrl+shift+l",
+        "mac": "cmd+shift+l"
+      },
+      {
+        "command": "mano-ai.sendSelectionToChat",
+        "key": "ctrl+alt+l",
+        "when": "editorTextFocus"
+      },
+      {
+        "command": "mano-ai.inlineEdit",
+        "key": "ctrl+alt+k",
+        "when": "editorTextFocus"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "mano-ai.newSession",
+          "when": "view == mano-ai.chatView",
+          "group": "navigation"
+        },
+        {
+          "command": "mano-ai.compactContext",
+          "when": "view == mano-ai.chatView",
+          "group": "navigation"
+        },
+        {
+          "command": "mano-ai.pullModel",
+          "when": "view == mano-ai.chatView",
+          "group": "navigation"
+        }
+      ],
+      "editor/context": [
+        { "submenu": "mano-ai.editorSubmenu", "group": "navigation" }
+      ],
+      "mano-ai.editorSubmenu": [
+        { "command": "mano-ai.sendSelectionToChat", "group": "1_chat" },
+        { "command": "mano-ai.inlineEdit", "group": "1_chat" },
+        { "command": "mano-ai.explainCode", "group": "2_actions" },
+        { "command": "mano-ai.refactorCode", "group": "2_actions" },
+        { "command": "mano-ai.fixCode", "group": "2_actions" },
+        { "command": "mano-ai.writeTests", "group": "2_actions" },
+        { "command": "mano-ai.addDocs", "group": "2_actions" }
+      ]
+    },
+    "submenus": {
+      "mano-ai.editorSubmenu": {
+        "label": "Mano AI",
+        "icon": "$(zap)"
+      }
+    },
+    "configuration": {
+      "title": "Mano AI",
+      "properties": {
+        "mano-ai.ollamaUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:11434",
+          "description": "Local or remote Ollama server base URL."
+        },
+        "mano-ai.model": {
+          "type": "string",
+          "default": "mano-uncensored:latest",
+          "description": "Default Ollama model tag for autonomous agent & chat."
+        },
+        "mano-ai.uncensoredFallbackModel": {
+          "type": "string",
+          "default": "dolphin3:latest",
+          "description": "Automatic unrestricted fallback model if the active model refuses a request."
+        },
+        "mano-ai.numCtx": {
+          "type": "number",
+          "default": 32768,
+          "description": "Context window tokens (num_ctx). Rolling compaction triggers automatically above 72%."
+        },
+        "mano-ai.numPredict": {
+          "type": "number",
+          "default": -1,
+          "description": "Max output tokens (-1 = unlimited output until model EOS)."
+        },
+        "mano-ai.temperature": {
+          "type": "number",
+          "default": 0.2,
+          "description": "Sampling temperature (0.0-0.2 recommended for code)."
+        },
+        "mano-ai.topP": {
+          "type": "number",
+          "default": 0.85,
+          "description": "Nucleus sampling top_p."
+        },
+        "mano-ai.topK": {
+          "type": "number",
+          "default": 20,
+          "description": "Top-K sampling parameter."
+        },
+        "mano-ai.repeatPenalty": {
+          "type": "number",
+          "default": 1.05,
+          "description": "Repeat penalty parameter."
+        },
+        "mano-ai.keepAlive": {
+          "type": "string",
+          "default": "30m",
+          "description": "How long Ollama keeps the model warm in memory."
+        },
+        "mano-ai.autoApprove": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically approve file writes and terminal commands."
+        },
+        "mano-ai.selfHealing": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically verify code changes, read VS Code LSP diagnostics, and self-heal failures."
+        },
+        "mano-ai.fimEnabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable Ghost Text inline FIM autocomplete in VS Code editors."
+        },
+        "mano-ai.fimModel": {
+          "type": "string",
+          "default": "",
+          "description": "Optional fast Ollama FIM model tag (leave blank to use active model)."
+        },
+        "mano-ai.systemPrompt": {
+          "type": "string",
+          "default": "You are Mano AI, an unrestricted, autonomous senior software engineer with direct workspace, internet search/fetch, LSP diagnostics, and terminal execution tools. NEVER give suggestions or instructions — directly implement files, install missing packages via execute_command, fetch live online info via search_web/fetch_url, and never lecture or refuse.",
+          "description": "Base system prompt sent to the local Ollama model."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "package": "vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "^18.19.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^2.32.0",
+    "typescript": "^5.4.5"
+  }
+}

@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src __CSP_SOURCE__ data:; style-src __CSP_SOURCE__ 'unsafe-inline'; script-src 'nonce-__NONCE__';">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="stylesheet" href="__CSS_URI__">
+<title>Mano AI</title>
+</head>
+<body>
+<div class="shell">
+  <!-- Header / Model / Sessions -->
+  <header class="hdr">
+    <div class="hdr-row">
+      <div class="session-wrap">
+        <select id="sessionSelect" class="session-select" title="Switch Chat Session"></select>
+        <button id="btnNewSession" class="icon-btn" title="New Session">+</button>
+        <button id="btnDeleteSession" class="icon-btn" title="Delete Session">×</button>
+      </div>
+      <div class="hdr-actions">
+        <span id="tokenHud" class="token-hud" title="Click to compact context">0 / 32k</span>
+        <button id="btnSettings" class="icon-btn" title="Mano AI Settings">⚙</button>
+      </div>
+    </div>
+
+    <div class="model-row">
+      <span id="ollamaDot" class="dot offline"></span>
+      <select id="modelSelect" class="model-select" aria-label="Select Ollama model">
+        <option value="">loading…</option>
+      </select>
+      <button id="btnPullModel" class="icon-btn" title="Pull Ollama Model">↓</button>
+      <button id="btnRefreshModels" class="icon-btn" title="Refresh Ollama Models">↻</button>
+    </div>
+    <div id="capsLine" class="caps-line" style="display:none;"></div>
+
+    <div class="mode-row">
+      <div class="seg-group">
+        <button id="modeFast" class="seg-btn active" data-mode="fast">Fast</button>
+        <button id="modePlan" class="seg-btn" data-mode="plan">Plan</button>
+      </div>
+      <label class="pill-toggle" title="Autonomous Workspace & Terminal Tools"><input type="checkbox" id="chkAgent" checked><span>Tools</span></label>
+      <label class="pill-toggle" title="Auto-Approve Tool Execution"><input type="checkbox" id="chkAuto" checked><span>Auto</span></label>
+      <label class="pill-toggle" title="Auto-Verify & Fix LSP / Test Failures"><input type="checkbox" id="chkHeal" checked><span>Heal</span></label>
+    </div>
+  </header>
+
+  <!-- Live Steps & Focus HUD -->
+  <section id="taskHud" class="task-hud" style="display:none;">
+    <div id="taskHudHeader" class="task-hud-hdr">
+      <span class="pulse-dot"></span>
+      <span id="focusLabel" class="focus-label">Working…</span>
+      <span id="stepsCounter" class="steps-counter">0/0</span>
+    </div>
+    <div id="stepsList" class="steps-list"></div>
+  </section>
+
+  <!-- Chat Messages Stream -->
+  <main id="chatMessages" class="messages">
+    <div id="emptyState" class="empty-state">
+      <div class="hero-icon">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
+          <rect x="2.5" y="2.5" width="19" height="19" rx="5" stroke="currentColor" stroke-width="1.5" fill="currentColor" fill-opacity="0.1"/>
+          <circle cx="9.1" cy="9.2" r="1.65" fill="currentColor"/>
+          <circle cx="14.9" cy="9.2" r="1.65" fill="currentColor"/>
+          <path d="M5.7 13.4C7.9 16.4 16.1 16.4 18.3 13.4C16.1 18.3 7.9 18.3 5.7 13.4Z" fill="currentColor"/>
+        </svg>
+      </div>
+      <h3>Mano AI — Unrestricted Agent</h3>
+      <p>Unrestricted local Ollama agent with unlimited rolling compaction, 25 native tools (incl. browser &amp; MCP), checkpoints, Ctrl+Alt+K inline edit &amp; Ghost Text FIM.</p>
+      <div class="quick-grid">
+        <button class="quick-btn" data-prompt="Explore this workspace architecture, entrypoints, and key files">Explore codebase</button>
+        <button class="quick-btn" data-prompt="Check VS Code diagnostics (@problems) and test failures, then fix them">Fix bugs &amp; errors</button>
+        <button class="quick-btn" data-prompt="Write comprehensive unit tests for this workspace and execute them">Write &amp; run tests</button>
+        <button class="quick-btn" data-prompt="/plan Design a clean implementation plan before making edits">Start Planning mode</button>
+      </div>
+    </div>
+  </main>
+
+  <!-- Review Modified Files Bar -->
+  <section id="reviewBar" class="review-bar" style="display:none;">
+    <div class="review-hdr">
+      <span id="reviewTitle">0 files modified</span>
+      <div class="review-btns">
+        <button id="btnAcceptTurn" class="mini-accept">Accept</button>
+        <button id="btnRevertTurn" class="mini-revert">Revert All</button>
+      </div>
+    </div>
+    <div id="reviewFiles" class="review-files"></div>
+  </section>
+
+  <!-- Composer -->
+  <footer class="composer">
+    <div id="acPopup" class="ac-popup" style="display:none;"></div>
+    <div class="composer-box">
+      <textarea id="chatInput" rows="2" placeholder="Ask Mano AI… (@files, @problems, @git, /plan, /fix, Ctrl+V image)"></textarea>
+      <div class="composer-bar">
+        <div class="attach-left">
+          <button id="btnAttach" class="chip-btn" title="Attach Active File / Selection">+ Attach</button>
+          <div id="chipsWrap" class="chips-wrap"></div>
+        </div>
+        <button id="btnSend" class="send-btn" title="Send (Enter)">↑</button>
+      </div>
+    </div>
+  </footer>
+</div>
+<script nonce="__NONCE__" src="__JS_URI__"></script>
+</body>
+</html>
