@@ -732,5 +732,128 @@ ${transcriptSnippet}`;
         menu.style.display = 'block';
     };
 
+    // ── Tolerant Edit Target Matcher (L-prefix, CRLF, whitespace fallback) ────
+    M.resolveEditTarget = function (content, rawTarget) {
+        const str = String(content || '');
+        const hadCrlf = str.includes('\r\n');
+        const normContent = str.replace(/\r\n/g, '\n');
+        const raw = String(rawTarget || '').replace(/\r\n/g, '\n');
+        if (!raw) return { found: false, normContent, hadCrlf, matched: '', count: 0 };
+
+        const tryExact = (cand) => {
+            if (!cand || !normContent.includes(cand)) return null;
+            return { found: true, normContent, hadCrlf, matched: cand, count: normContent.split(cand).length - 1 };
+        };
+
+        const direct = tryExact(raw);
+        if (direct) return direct;
+
+        const stripped = raw.split('\n').map(l => l.replace(/^\s*L\d+:\s?/, '')).join('\n');
+        if (stripped !== raw) {
+            const strippedHit = tryExact(stripped);
+            if (strippedHit) return strippedHit;
+        }
+
+        const candBase = stripped !== raw ? stripped : raw;
+        const candLines = candBase.split('\n');
+        const contentLines = normContent.split('\n');
+        if (candLines.length > 0 && candLines.some(l => l.trim().length > 0)) {
+            const findUnique = (normFn) => {
+                const cNorm = candLines.map(normFn);
+                const hits = [];
+                for (let i = 0; i <= contentLines.length - cNorm.length; i++) {
+                    let ok = true;
+                    for (let j = 0; j < cNorm.length; j++) {
+                        if (normFn(contentLines[i + j]) !== cNorm[j]) { ok = false; break; }
+                    }
+                    if (ok) hits.push(i);
+                }
+                if (hits.length === 1) {
+                    const start = hits[0];
+                    return tryExact(contentLines.slice(start, start + cNorm.length).join('\n'));
+                }
+                return null;
+            };
+            const rtrimHit = findUnique(l => l.replace(/[ \t]+$/, ''));
+            if (rtrimHit) return rtrimHit;
+            const trimHit = findUnique(l => l.trim());
+            if (trimHit) return trimHit;
+        }
+
+        return { found: false, normContent, hadCrlf, matched: '', count: 0 };
+    };
+
+    M.formatEditNotFound = function (filePath, content) {
+        const lines = String(content || '').replace(/\r\n/g, '\n').split('\n');
+        const rawHint = lines.length <= 120
+            ? `\nCurrent raw text of ${filePath} (NO line prefixes — match exact substring or overwrite cleanly with write_file):\n${lines.join('\n')}`
+            : `\nUse read_file to inspect exact text (do NOT include L1: prefixes in target), or call write_file to overwrite cleanly.`;
+        return `Target string not found in ${filePath}.${rawHint}`;
+    };
+
+    const DIRECTIVE_PREFIXES = [
+        '[ACTION ENFORCEMENT',
+        '[AUTONOMOUS SELF-HEAL',
+        '[ANTIGRAVITY AUTONOMOUS',
+        '[SELF-HEAL]',
+        '[VERIFICATION PROTOCOL]',
+        '[SYSTEM OVERRIDE'
+    ];
+
+    M.isDirectiveMessage = function (msg) {
+        if (!msg || msg.role !== 'user') return false;
+        const txt = String(msg.content || '');
+        return DIRECTIVE_PREFIXES.some(p => txt.startsWith(p));
+    };
+
+    /** Appends an internal continuation/enforcement directive without stacking back-to-back user turns. */
+    M.pushDirectiveMessage = function (history, content) {
+        if (!Array.isArray(history)) return;
+        while (history.length > 0 && M.isDirectiveMessage(history[history.length - 1])) {
+            history.pop();
+        }
+        history.push({ role: 'user', content });
+    };
+
+    /** Checks whether command execution failed or emitted uncaught crash/test errors without false-triggering on graceful exit-0 messages. */
+    M.hasCommandErrorOutput = function (success, rawOutput) {
+        if (!success) return true;
+        const text = String(rawOutput || '');
+        return /Traceback \(most recent call last\):|(?:^|\r?\n)\s*(?:AssertionError|SyntaxError|IndentationError|TypeError|ReferenceError|ConnectionError|TimeoutError|AttributeError|ModuleNotFoundError):|(?:^|\r?\n)\s*(?:FAILED \(|FAIL\b|npm ERR!|error TS\d+|error\[E\d+\]|(?:ERROR|FATAL):)/m.test(text);
+    };
+
+    function tryParseToolArgs(raw) {
+        if (raw && typeof raw === 'object') return raw;
+        try { return JSON.parse(String(raw || '{}')); } catch { return {}; }
+    }
+
+    /** Defers file mutations batched after unresolved web lookups, containing placeholder tokens, or deleting just-created files. */
+    M.shouldDeferBatchWrite = function (allCalls, idx, toolName, toolArgs, resolvedLookups) {
+        if (!['write_file', 'edit_file', 'multi_edit_file', 'delete_file'].includes(toolName)) return false;
+        if (toolName === 'delete_file') {
+            const tgt = String(toolArgs?.path || toolArgs?.file || '').replace(/\//g, '\\').toLowerCase().trim();
+            if (tgt && Array.isArray(allCalls) && allCalls.slice(0, idx).some(c => {
+                const p = String(c?.function?.name || c?.name || '');
+                const a = tryParseToolArgs(c?.function?.arguments ?? c?.arguments);
+                const pTgt = String(a?.path || a?.file || a?.filename || '').replace(/\//g, '\\').toLowerCase().trim();
+                return ['write_file', 'edit_file', 'multi_edit_file'].includes(p) && pTgt === tgt;
+            })) {
+                return 'self_delete';
+            }
+        }
+        const content = String(toolArgs?.content ?? toolArgs?.code ?? toolArgs?.replacement ?? '').trim();
+        if (/^(?:<[A-Za-z_][A-Za-z0-9_ :-]{1,50}>|\{\{[A-Za-z0-9_ .-]{2,50}\}\}|\[[A-Z][A-Z0-9_ -]{2,40}\])$/.test(content)) {
+            return 'placeholder';
+        }
+        const hasUnresolvedLookup = Array.isArray(allCalls) && allCalls.slice(0, idx).some(c => {
+            const p = String(c?.function?.name || c?.name || '');
+            if (p !== 'fetch_url' && p !== 'search_web' && p !== 'browser_action') return false;
+            if (!resolvedLookups) return true;
+            const a = tryParseToolArgs(c?.function?.arguments ?? c?.arguments);
+            return !resolvedLookups.has(`${p}:${JSON.stringify(a)}`);
+        });
+        return hasUnresolvedLookup ? 'wait_lookup' : false;
+    };
+
     global.ManoFeatures = M;
 })(window);

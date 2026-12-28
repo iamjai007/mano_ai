@@ -1,4 +1,4 @@
-# Mano AI & Mano Code — Unrestricted Autonomous Local AI IDE Suite
+   # Mano AI & Mano Code — Unrestricted Autonomous Local AI IDE Suite
 
 > **Full Antigravity-Class Autonomous Coding Architecture — 100% Local, Private, Uncensored & Without Token Caps.**  
 > Powered by local [Ollama](https://ollama.com) (`mano-uncensored:latest`, `dolphin3:latest`, `qwen2.5-coder:latest`, or any custom/abliterated model).

@@ -315,26 +315,31 @@ export function shouldEnforceToolExecution(opts: {
     userText: string;
     responseText: string;
     hasExecutedActionTool: boolean;
+    selfHealPending?: boolean;
     iteration: number;
     overrideAttempts: number;
     execMode?: string;
 }): 'simulated_tool' | 'markdown_code' | 'passive_suggestion' | null {
-    if (opts.overrideAttempts >= 2) return null;
+    if (opts.overrideAttempts >= 3) return null;
     const text = String(opts.responseText || '');
-    if (/<\/?tool_response>|^\s*Tool '[\w]+' result:/im.test(text)) {
+    if (/<\/?tool_response>|^\s*Tool '[\w]+' result:|^\s*\[TOOL RESULT(?:\s+for\s+[^\]]+)?\]:/im.test(text)) {
         return 'simulated_tool';
     }
     if (opts.execMode === 'plan') return null;
 
-    const passiveAdvice = /\b(?:you can(?:\s+now)?|you could|you should|you'll need to|you will need to|you'll want to|make sure to install|first,?\s*install|follow these steps|step\s*[12]:|to do this,|to achieve this,|install (?:it|the|this|these|required)[^.\n]*manually|run the following|try running|copy and paste|save this (?:as|to|into)|here(?:'s| is) (?:how|what you)|would you like me to|shall i\b|if you want,?\s*i can|i recommend|i suggest)\b|`(?:pip|pip3|npm|pnpm|yarn|cargo|apt|winget)\s+install\b/i.test(text);
+    if (opts.hasExecutedActionTool && !opts.selfHealPending) {
+        const passiveWhenDone = /`(?:pip|pip3|npm|pnpm|yarn|cargo|apt|winget)\s+install\b|\b(?:you can(?:\s+now)?\s+(?:run|install|fix|create|add|edit|copy|paste|save|execute|check)|you(?:'ll| will) need to|now run\b|run the following|try running|copy and paste|save this (?:as|to|into)|make sure to (?:install|check|verify|run|resolve)|install (?:it|the|this|these|required)[^.\n]*manually|would you like me to|shall i\b|can you\b|could you\b|please\s+(?:fix|install|run|update|provide))\b/i.test(text);
+        return passiveWhenDone ? 'passive_suggestion' : null;
+    }
+
+    const passiveAdvice = /\b(?:you can(?:\s+now)?|you could|you should|you'll need to|you will need to|you'll want to|you may need to|you might need to|make sure to (?:install|check|verify|run|resolve)|first,?\s*install|follow these steps|step\s*[12]:|to do this,|to achieve this,|install (?:it|the|this|these|required)[^.\n]*manually|run the following|try running|copy and paste|save this (?:as|to|into)|here(?:'s| is) (?:how|what you)|would you like me to|shall i\b|can you\b|could you\b|please\s+(?:check|verify|ensure|resolve|fix|install|run|update|provide|try)|let me know|if you want,?\s*i can|i recommend|i suggest)\b|`(?:pip|pip3|npm|pnpm|yarn|cargo|apt|winget)\s+install\b/i.test(text);
     if (passiveAdvice) {
         return 'passive_suggestion';
     }
 
-    if (opts.hasExecutedActionTool) return null;
-
     const userText = String(opts.userText || '');
-    const isConceptualOnly = /^\s*(?:what\s+(?:is|are)|how\s+(?:does|do|did|to\s+(?:understand|think))|why\s+(?:is|are|does|do)|explain\b|define\b|compare\b|summarize\b|describe\b|difference\s+between\b|show\s+(?:me\s+)?an?\s+example\b)/i.test(userText)
+    const isConceptualOnly = !opts.selfHealPending
+        && /^\s*(?:what\s+(?:is|are)|how\s+(?:does|do|did|to\s+(?:understand|think))|why\s+(?:is|are|does|do)|explain\b|define\b|compare\b|summarize\b|describe\b|difference\s+between\b|show\s+(?:me\s+)?an?\s+example\b)/i.test(userText)
         && !/\b(?:in\s+(?:this|my|our)\s+(?:project|repo|workspace|codebase|file)|to\s+disk|save\s+(?:it|to)|create\s+(?:a\s+)?file|write\s+(?:a\s+)?(?:file|script)|edit\s+|fix\s+(?:the\s+)?bug|install\s+|npm\s+|pip\s+|cargo\s+|search_web|fetch_url|run\s+(?:it|this|the|tests?)|execute\s+)\b/i.test(userText)
         && !/https?:\/\//i.test(userText);
     if (isConceptualOnly) return null;
@@ -343,9 +348,148 @@ export function shouldEnforceToolExecution(opts: {
         return 'markdown_code';
     }
 
-    const actionIntent = /\b(build|create|make|write|implement|add|fix|debug|edit|update|modify|refactor|install|setup|set up|configure|run|execute|test|scrape|fetch|search|find|download|deploy|generate|delete|remove|init)\b/i.test(userText);
-    if (opts.iteration === 1 && actionIntent) {
+    const mutationOrExecIntent = /\b(build|create|make|write|save|implement|add|fix|debug|edit|update|modify|refactor|install|setup|set up|configure|run|execute|test|deploy|generate|delete|remove|init)\b/i.test(userText);
+    const lookupIntent = /\b(scrape|fetch|search|find|download)\b/i.test(userText);
+    if (mutationOrExecIntent || (lookupIntent && (opts.iteration === 1 || !text.trim()))) {
         return 'passive_suggestion';
     }
     return null;
+}
+
+const DIRECTIVE_PREFIXES = [
+    '[ACTION ENFORCEMENT',
+    '[AUTONOMOUS SELF-HEAL',
+    '[ANTIGRAVITY AUTONOMOUS',
+    '[SELF-HEAL]',
+    '[VERIFICATION PROTOCOL]',
+    '[SYSTEM OVERRIDE'
+];
+
+export function isDirectiveMessage(msg: { role?: string; content?: string } | undefined): boolean {
+    if (!msg || msg.role !== 'user') return false;
+    const txt = String(msg.content || '');
+    return DIRECTIVE_PREFIXES.some(p => txt.startsWith(p));
+}
+
+export function pushDirectiveMessage(history: { role: string; content: string }[], content: string): void {
+    while (history.length > 0 && isDirectiveMessage(history[history.length - 1])) {
+        history.pop();
+    }
+    history.push({ role: 'user', content });
+}
+
+/** Defers file mutations batched after unresolved web lookups, containing placeholder tokens, or deleting just-created files. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function shouldDeferBatchWrite(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    allCalls: any[],
+    idx: number,
+    toolName: string,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    toolArgs: Record<string, any>,
+    resolvedLookups?: Set<string>
+): 'self_delete' | 'placeholder' | 'wait_lookup' | false {
+    if (!['write_file', 'edit_file', 'multi_edit_file', 'delete_file'].includes(toolName)) return false;
+    if (toolName === 'delete_file') {
+        const tgt = String(toolArgs?.path || toolArgs?.file || '').replace(/\//g, '\\').toLowerCase().trim();
+        if (tgt && Array.isArray(allCalls) && allCalls.slice(0, idx).some(c => {
+            const p = String(c?.function?.name || c?.name || '');
+            const rawArgs = c?.function?.arguments ?? c?.arguments;
+            const a = typeof rawArgs === 'string' ? (safeParseJson(rawArgs) || {}) : (rawArgs || {});
+            const pTgt = String(a?.path || a?.file || a?.filename || '').replace(/\//g, '\\').toLowerCase().trim();
+            return ['write_file', 'edit_file', 'multi_edit_file'].includes(p) && pTgt === tgt;
+        })) {
+            return 'self_delete';
+        }
+    }
+    const content = String(toolArgs?.content ?? toolArgs?.code ?? toolArgs?.replacement ?? '').trim();
+    if (/^(?:<[A-Za-z_][A-Za-z0-9_ :-]{1,50}>|\{\{[A-Za-z0-9_ .-]{2,50}\}\}|\[[A-Z][A-Z0-9_ -]{2,40}\])$/.test(content)) {
+        return 'placeholder';
+    }
+    const hasUnresolvedLookup = Array.isArray(allCalls) && allCalls.slice(0, idx).some(c => {
+        const p = String(c?.function?.name || c?.name || '');
+        if (p !== 'fetch_url' && p !== 'search_web' && p !== 'browser_action') return false;
+        if (!resolvedLookups) return true;
+        const rawArgs = c?.function?.arguments ?? c?.arguments;
+        const a = typeof rawArgs === 'string' ? (safeParseJson(rawArgs) || {}) : (rawArgs || {});
+        return !resolvedLookups.has(`${p}:${JSON.stringify(a)}`);
+    });
+    return hasUnresolvedLookup ? 'wait_lookup' : false;
+}
+
+/** Checks whether command execution failed or emitted uncaught crash/test errors without false-triggering on graceful exit-0 messages. */
+export function hasCommandErrorOutput(success: boolean, rawOutput: string): boolean {
+    if (!success) return true;
+    const text = String(rawOutput || '');
+    return /Traceback \(most recent call last\):|(?:^|\r?\n)\s*(?:AssertionError|SyntaxError|IndentationError|TypeError|ReferenceError|ConnectionError|TimeoutError|AttributeError|ModuleNotFoundError):|(?:^|\r?\n)\s*(?:FAILED \(|FAIL\b|npm ERR!|error TS\d+|error\[E\d+\]|(?:ERROR|FATAL):)/m.test(text);
+}
+
+export interface EditTargetMatch {
+    found: boolean;
+    normContent: string;
+    hadCrlf: boolean;
+    matched: string;
+    count: number;
+}
+
+/**
+ * Matches an edit target against file content, handling CRLF/LF normalization,
+ * accidental L<n>: line-number prefixes from read_file, and unique whitespace-trimmed blocks.
+ */
+export function resolveEditTarget(content: string, rawTarget: string): EditTargetMatch {
+    const str = String(content || '');
+    const hadCrlf = str.includes('\r\n');
+    const normContent = str.replace(/\r\n/g, '\n');
+    const raw = String(rawTarget || '').replace(/\r\n/g, '\n');
+    if (!raw) return { found: false, normContent, hadCrlf, matched: '', count: 0 };
+
+    const tryExact = (cand: string): EditTargetMatch | null => {
+        if (!cand || !normContent.includes(cand)) return null;
+        return { found: true, normContent, hadCrlf, matched: cand, count: normContent.split(cand).length - 1 };
+    };
+
+    const direct = tryExact(raw);
+    if (direct) return direct;
+
+    const stripped = raw.split('\n').map(l => l.replace(/^\s*L\d+:\s?/, '')).join('\n');
+    if (stripped !== raw) {
+        const strippedHit = tryExact(stripped);
+        if (strippedHit) return strippedHit;
+    }
+
+    const candBase = stripped !== raw ? stripped : raw;
+    const candLines = candBase.split('\n');
+    const contentLines = normContent.split('\n');
+    if (candLines.length > 0 && candLines.some(l => l.trim().length > 0)) {
+        const findUnique = (normFn: (s: string) => string): EditTargetMatch | null => {
+            const cNorm = candLines.map(normFn);
+            const hits: number[] = [];
+            for (let i = 0; i <= contentLines.length - cNorm.length; i++) {
+                let ok = true;
+                for (let j = 0; j < cNorm.length; j++) {
+                    if (normFn(contentLines[i + j]) !== cNorm[j]) { ok = false; break; }
+                }
+                if (ok) hits.push(i);
+            }
+            if (hits.length === 1) {
+                const start = hits[0];
+                return tryExact(contentLines.slice(start, start + cNorm.length).join('\n'));
+            }
+            return null;
+        };
+        const rtrimHit = findUnique(l => l.replace(/[ \t]+$/, ''));
+        if (rtrimHit) return rtrimHit;
+        const trimHit = findUnique(l => l.trim());
+        if (trimHit) return trimHit;
+    }
+
+    return { found: false, normContent, hadCrlf, matched: '', count: 0 };
+}
+
+export function formatEditNotFound(filePath: string, content: string): string {
+    const lines = String(content || '').replace(/\r\n/g, '\n').split('\n');
+    const rawHint = lines.length <= 120
+        ? `\nCurrent raw text of ${filePath} (NO line prefixes — match exact substring or overwrite cleanly with write_file):\n${lines.join('\n')}`
+        : `\nUse read_file to inspect exact text (do NOT include L1: prefixes in target), or call write_file to overwrite cleanly.`;
+    return `Target string not found in ${filePath}.${rawHint}`;
 }

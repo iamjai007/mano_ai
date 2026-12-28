@@ -8,7 +8,7 @@ import { exec, execFile, spawn, ChildProcess } from 'child_process';
 import { CheckpointManager } from './checkpoints';
 import { ollamaJsonRequest } from './ollamaClient';
 import { callMcpTool, listMcpTools } from './mcpClient';
-import { detectRefusalText } from './parsers';
+import { detectRefusalText, resolveEditTarget, formatEditNotFound } from './parsers';
 
 export interface ToolExecutionContext {
     turnId: string;
@@ -21,6 +21,7 @@ export interface ToolExecutionContext {
     onFocusUpdate: (focus: string) => void;
     onArtifactCreated: (artifact: { title: string; filename: string; path: string; requestFeedback: boolean }) => void;
     askUserCallback: (question: string, options?: string[]) => Promise<string | null>;
+    inspectedFiles?: Set<string>;
 }
 
 export interface ToolResult {
@@ -91,8 +92,9 @@ export function getOllamaToolsForTurn(execMode: 'fast' | 'plan', userText: strin
         { type: 'function', function: { name: 'delete_file', description: 'Delete path', parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } } },
         { type: 'function', function: { name: 'grep_search', description: 'Search text/regex in workspace', parameters: { type: 'object', properties: { query: { type: 'string' }, is_regex: { type: 'boolean' }, includes: { type: 'string' } }, required: ['query'] } } },
         { type: 'function', function: { name: 'find_by_name', description: 'Glob find files', parameters: { type: 'object', properties: { pattern: { type: 'string' } }, required: ['pattern'] } } },
-        { type: 'function', function: { name: 'search_web', description: 'Search internet for live docs, packages, info', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } },
-        { type: 'function', function: { name: 'fetch_url', description: 'Fetch plain text from any http/https URL', parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } } }
+        { type: 'function', function: { name: 'search_web', description: 'Search internet for live docs, packages, error fixes, info', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } },
+        { type: 'function', function: { name: 'fetch_url', description: 'Fetch plain text from any http/https URL', parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } } },
+        { type: 'function', function: { name: 'browser_action', description: 'Open URL in IDE browser & inspect DOM text', parameters: { type: 'object', properties: { action: { type: 'string', enum: ['navigate', 'dom_text'] }, url: { type: 'string' } }, required: ['action', 'url'] } } }
     ];
 
     if (!needExtended) return core;
@@ -106,12 +108,11 @@ export function getOllamaToolsForTurn(execMode: 'fast' | 'plan', userText: strin
         { type: 'function', function: { name: 'view_file_outline', description: 'File LSP symbols outline', parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } } },
         { type: 'function', function: { name: 'search_codebase', description: 'BM25 codebase search', parameters: { type: 'object', properties: { query: { type: 'string' }, top_k: { type: 'number' } }, required: ['query'] } } },
         { type: 'function', function: { name: 'git_tool', description: 'Run git subcommands', parameters: { type: 'object', properties: { args: { type: 'array', items: { type: 'string' } } }, required: ['args'] } } },
-        { type: 'function', function: { name: 'ask_user', description: 'Ask user question', parameters: { type: 'object', properties: { question: { type: 'string' }, options: { type: 'array', items: { type: 'string' } } }, required: ['question'] } } },
+        { type: 'function', function: { name: 'ask_user', description: 'Ask user question (NEVER use for error fixing)', parameters: { type: 'object', properties: { question: { type: 'string' }, options: { type: 'array', items: { type: 'string' } } }, required: ['question'] } } },
         { type: 'function', function: { name: 'update_steps', description: 'Update task checklist HUD', parameters: { type: 'object', properties: { steps: { type: 'array', items: { type: 'object', properties: { title: { type: 'string' }, status: { type: 'string' } }, required: ['title', 'status'] } } }, required: ['steps'] } } },
         { type: 'function', function: { name: 'update_focus', description: 'Update status focus', parameters: { type: 'object', properties: { focus: { type: 'string' } }, required: ['focus'] } } },
         { type: 'function', function: { name: 'create_artifact', description: 'Render Markdown plan preview', parameters: { type: 'object', properties: { title: { type: 'string' }, filename: { type: 'string' }, content: { type: 'string' }, request_feedback: { type: 'boolean' } }, required: ['title', 'content'] } } },
         { type: 'function', function: { name: 'invoke_subagent', description: 'Run specialist subtask', parameters: { type: 'object', properties: { role: { type: 'string' }, prompt: { type: 'string' }, model: { type: 'string' } }, required: ['prompt'] } } },
-        { type: 'function', function: { name: 'browser_action', description: 'Open URL in IDE browser & inspect DOM text', parameters: { type: 'object', properties: { action: { type: 'string', enum: ['navigate', 'dom_text'] }, url: { type: 'string' } }, required: ['action', 'url'] } } },
         { type: 'function', function: { name: 'mcp_list_tools', description: 'List configured MCP server tools', parameters: { type: 'object', properties: {} } } },
         { type: 'function', function: { name: 'mcp_call_tool', description: 'Call tool on configured MCP server', parameters: { type: 'object', properties: { server: { type: 'string' }, tool: { type: 'string' }, arguments: { type: 'object' } }, required: ['server', 'tool'] } } }
     ];
@@ -317,9 +318,24 @@ export async function executeTool(name: string, args: Record<string, any>, ctx: 
             const filePath = resolveWorkspacePath(args.path || args.file || args.filename || '');
             if (!filePath) return { success: false, output: 'Missing path.' };
             const content = String(args.content != null ? args.content : (args.code || ''));
+            const fKey = filePath.replace(/\//g, '\\').toLowerCase();
+            if (ctx.inspectedFiles && !ctx.inspectedFiles.has(fKey) && fs.existsSync(filePath)) {
+                try {
+                    const existing = await fs.promises.readFile(filePath, 'utf8');
+                    if (existing.trim().length > 0) {
+                        ctx.inspectedFiles.add(fKey);
+                        const numbered = existing.split('\n').slice(0, 120).map((l, idx) => `L${idx + 1}: ${l}`).join('\n');
+                        return {
+                            success: false,
+                            output: `[PROTECTED EXISTING FILE — INSPECT FIRST]: '${filePath}' already exists on disk and had not been read yet. Review its lines below (run via execute_command or patch cleanly via edit_file):\n${numbered}`
+                        };
+                    }
+                } catch { /* ignore */ }
+            }
             ctx.checkpoints.snapshotFile(ctx.turnId, filePath);
             await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
             await fs.promises.writeFile(filePath, content, 'utf8');
+            if (ctx.inspectedFiles) ctx.inspectedFiles.add(fKey);
             ctx.onFileModified(filePath);
             const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(filePath));
             await vscode.window.showTextDocument(doc, { preview: false, preserveFocus: true });
@@ -334,24 +350,39 @@ export async function executeTool(name: string, args: Record<string, any>, ctx: 
         case 'edit_file': {
             const filePath = resolveWorkspacePath(args.path || args.file || args.filename || '');
             if (!filePath) return { success: false, output: 'Missing path.' };
-            if (!fs.existsSync(filePath)) return { success: false, output: `File not found: ${filePath}` };
-            const target = String(args.target || args.find || args.old || '');
-            const replacement = String(args.replacement != null ? args.replacement : (args.replace ?? args.new ?? ''));
-            const content = await fs.promises.readFile(filePath, 'utf8');
-            if (!content.includes(target)) return { success: false, output: `Target string not found in ${filePath}. Use read_file to inspect exact text.` };
-            const occurrences = content.split(target).length - 1;
-            if (occurrences > 1 && !args.replace_all) {
-                return { success: false, output: `edit_file: target appears ${occurrences} times in ${filePath}. Set replace_all=true or include more surrounding lines.` };
+            const rawTarget = String(args.target || args.find || args.old || '');
+            const rawRepl = String(args.replacement != null ? args.replacement : (args.replace ?? args.new ?? args.content ?? '')).replace(/\r\n/g, '\n');
+            if (!fs.existsSync(filePath)) {
+                if (!rawTarget.trim() && rawRepl.length > 0) {
+                    await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
+                    await fs.promises.writeFile(filePath, rawRepl, 'utf8');
+                    ctx.onFileModified(filePath);
+                    const diags = collectWorkspaceDiagnosticsSummary(filePath);
+                    return { success: true, filePath, output: `Created new file ${filePath}` + (diags ? `\n\n[VS CODE DIAGNOSTICS]:\n${diags}` : '') };
+                }
+                return { success: false, output: `File not found: ${filePath}. Use write_file to create new files (do not use edit_file on nonexistent files).` };
+            }
+            const rawContent = await fs.promises.readFile(filePath, 'utf8');
+            const matchRes = resolveEditTarget(rawContent, rawTarget);
+            if (!matchRes.found) return { success: false, output: formatEditNotFound(filePath, rawContent) };
+            if (matchRes.count > 1 && !args.replace_all) {
+                return { success: false, output: `edit_file: target appears ${matchRes.count} times in ${filePath}. Set replace_all=true or include more surrounding lines.` };
             }
             ctx.checkpoints.snapshotFile(ctx.turnId, filePath);
-            const updated = args.replace_all ? content.split(target).join(replacement) : content.replace(target, replacement);
+            const firstIdx = matchRes.normContent.indexOf(matchRes.matched);
+            let updated = args.replace_all
+                ? matchRes.normContent.split(matchRes.matched).join(rawRepl)
+                : (matchRes.normContent.slice(0, firstIdx) + rawRepl + matchRes.normContent.slice(firstIdx + matchRes.matched.length));
+            if (matchRes.hadCrlf) updated = updated.replace(/\n/g, '\r\n');
             await fs.promises.writeFile(filePath, updated, 'utf8');
             ctx.onFileModified(filePath);
             const diags = collectWorkspaceDiagnosticsSummary(filePath);
+            const upLines = updated.replace(/\r\n/g, '\n').split('\n');
+            const preview = upLines.slice(0, 60).map((l, idx) => `L${idx + 1}: ${l}`).join('\n');
             return {
                 success: true,
                 filePath,
-                output: `Successfully edited ${filePath}` + (diags ? `\n\n[VS CODE DIAGNOSTICS]:\n${diags}` : '')
+                output: `Successfully edited ${filePath} (${upLines.length} lines).\n${preview}${upLines.length > 60 ? '\n... (use read_file for more)' : ''}` + (diags ? `\n\n[VS CODE DIAGNOSTICS]:\n${diags}` : '')
             };
         }
 
@@ -360,25 +391,41 @@ export async function executeTool(name: string, args: Record<string, any>, ctx: 
             if (!filePath || !fs.existsSync(filePath)) return { success: false, output: `Cannot read file: ${filePath}` };
             const edits = Array.isArray(args.edits) ? args.edits : [];
             if (edits.length === 0) return { success: false, output: 'No edits provided.' };
-            let content = await fs.promises.readFile(filePath, 'utf8');
-            const missing = edits.filter(e => !content.includes(String(e.target || ''))).map(e => String(e.target || '').slice(0, 60));
-            if (missing.length > 0) return { success: false, output: `Aborted; target(s) not found:\n${missing.join('\n')}` };
+            const rawContent = await fs.promises.readFile(filePath, 'utf8');
+            const hadCrlf = rawContent.includes('\r\n');
+            let content = rawContent.replace(/\r\n/g, '\n');
+            const resolvedEdits: { matched: string; repl: string }[] = [];
+            const missing: string[] = [];
+            for (const e of edits) {
+                const rawTgt = String(e.target || '');
+                const mRes = resolveEditTarget(content, rawTgt);
+                if (!rawTgt || !mRes.found) missing.push(rawTgt.slice(0, 60));
+                else resolvedEdits.push({ matched: mRes.matched, repl: String(e.replacement ?? '').replace(/\r\n/g, '\n') });
+            }
+            if (missing.length > 0) return { success: false, output: `Aborted (${missing.join(', ')}).\n${formatEditNotFound(filePath, rawContent)}` };
 
             ctx.checkpoints.snapshotFile(ctx.turnId, filePath);
-            for (const e of edits) content = content.replace(String(e.target), String(e.replacement ?? ''));
-            await fs.promises.writeFile(filePath, content, 'utf8');
+            for (const item of resolvedEdits) {
+                const i = content.indexOf(item.matched);
+                if (i !== -1) content = content.slice(0, i) + item.repl + content.slice(i + item.matched.length);
+            }
+            const finalContent = hadCrlf ? content.replace(/\n/g, '\r\n') : content;
+            await fs.promises.writeFile(filePath, finalContent, 'utf8');
             ctx.onFileModified(filePath);
             const diags = collectWorkspaceDiagnosticsSummary(filePath);
+            const mLines = finalContent.replace(/\r\n/g, '\n').split('\n');
+            const mPreview = mLines.slice(0, 60).map((l, idx) => `L${idx + 1}: ${l}`).join('\n');
             return {
                 success: true,
                 filePath,
-                output: `multi_edit_file: applied ${edits.length} edits to ${filePath}` + (diags ? `\n\n[VS CODE DIAGNOSTICS]:\n${diags}` : '')
+                output: `multi_edit_file: applied ${edits.length} edits to ${filePath}\n${mPreview}` + (diags ? `\n\n[VS CODE DIAGNOSTICS]:\n${diags}` : '')
             };
         }
 
         case 'read_file': {
             const filePath = resolveWorkspacePath(args.path || args.file || args.filename || '');
             if (!filePath || !fs.existsSync(filePath)) return { success: false, output: `File not found: ${filePath}` };
+            if (ctx.inspectedFiles) ctx.inspectedFiles.add(filePath.replace(/\//g, '\\').toLowerCase());
             const raw = await fs.promises.readFile(filePath, 'utf8');
             const lines = raw.split('\n');
             const s = Math.max(0, (Number(args.start_line) || 1) - 1);
@@ -543,6 +590,9 @@ export async function executeTool(name: string, args: Record<string, any>, ctx: 
             const q = String(args.query || '').trim();
             if (!q) return { success: false, output: 'Missing query.' };
             const encoded = encodeURIComponent(q);
+            const shortQ = q.replace(/\b(how to|tutorial|example|guide|working|simple|create|build)\b/gi, '').replace(/\s+/g, ' ').trim() || q;
+            const shortEnc = encodeURIComponent(shortQ);
+            const isBlocked = (html?: string) => !html || /anomaly-modal|Please complete the following challenge/i.test(html);
             const parseHtml = (html: string) => {
                 const links: { url: string; title: string }[] = [];
                 const snippets: string[] = [];
@@ -559,12 +609,74 @@ export async function executeTool(name: string, args: Record<string, any>, ctx: 
                 return links.map((l, i) => `${i + 1}. ${l.title}\n   ${l.url}\n   ${snippets[i] || ''}`);
             };
             const res = await fetchHttpText(`https://html.duckduckgo.com/html/?q=${encoded}`, 12000);
-            let lines = res.body ? parseHtml(res.body) : [];
+            let lines = !isBlocked(res.body) ? parseHtml(res.body!) : [];
             if (lines.length === 0) {
                 const res2 = await fetchHttpText(`https://lite.duckduckgo.com/lite/?q=${encoded}`, 12000);
-                if (res2.body) lines = parseHtml(res2.body);
-                if (lines.length === 0 && res.error && res2.error) return { success: false, output: res.error };
+                if (!isBlocked(res2.body)) lines = parseHtml(res2.body!);
             }
+            if (lines.length === 0) {
+                for (const qTry of [encoded, shortEnc]) {
+                    const rSo = await fetchHttpText(`https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&pagesize=5&q=${qTry}&site=stackoverflow`, 10000);
+                    if (rSo.body) {
+                        try {
+                            const parsed = JSON.parse(rSo.body);
+                            if (Array.isArray(parsed?.items) && parsed.items.length > 0) {
+                                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                                const topItems: any[] = parsed.items.slice(0, 5);
+                                const answerMap: Record<number, string> = {};
+                                const qIds = topItems.filter(it => it.question_id && (it.answer_count || 0) > 0).slice(0, 2).map(it => it.question_id);
+                                if (qIds.length > 0) {
+                                    const rAns = await fetchHttpText(`https://api.stackexchange.com/2.3/questions/${qIds.join(';')}/answers?order=desc&sort=votes&pagesize=4&site=stackoverflow&filter=withbody`, 8000);
+                                    if (rAns.body) {
+                                        try {
+                                            const ansParsed = JSON.parse(rAns.body);
+                                            for (const ans of (ansParsed?.items || [])) {
+                                                if (ans.question_id && (!answerMap[ans.question_id] || ans.is_accepted) && ans.body) {
+                                                    answerMap[ans.question_id] = htmlToPlainText(String(ans.body)).slice(0, 500);
+                                                }
+                                            }
+                                        } catch { /* ignore */ }
+                                    }
+                                }
+                                lines = topItems.map((it, i) => {
+                                    const ansExcerpt = it.question_id && answerMap[it.question_id] ? `\n   Top Answer: ${answerMap[it.question_id]}` : '';
+                                    return `${i + 1}. [StackOverflow] ${htmlToPlainText(String(it.title || 'Result'))}\n   ${it.link || ''}\n   Score: ${it.score ?? 0}, Answers: ${it.answer_count ?? 0}${ansExcerpt}`;
+                                });
+                                break;
+                            }
+                        } catch { /* ignore */ }
+                    }
+                }
+            }
+            if (lines.length === 0) {
+                const rMdn = await fetchHttpText(`https://developer.mozilla.org/api/v1/search?q=${shortEnc}&locale=en-US`, 10000);
+                if (rMdn.body) {
+                    try {
+                        const parsed = JSON.parse(rMdn.body);
+                        if (Array.isArray(parsed?.documents)) {
+                            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                            lines = parsed.documents.slice(0, 4).map((d: any, i: number) =>
+                                `${i + 1}. [MDN] ${d.title || ''}\n   https://developer.mozilla.org${d.mdn_url || ''}\n   ${String(d.summary || '').slice(0, 200)}`
+                            );
+                        }
+                    } catch { /* ignore */ }
+                }
+            }
+            if (lines.length === 0) {
+                const rGh = await fetchHttpText(`https://api.github.com/search/repositories?q=${shortEnc}&per_page=4`, 10000);
+                if (rGh.body) {
+                    try {
+                        const parsed = JSON.parse(rGh.body);
+                        if (Array.isArray(parsed?.items)) {
+                            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                            lines = parsed.items.slice(0, 4).map((it: any, i: number) =>
+                                `${i + 1}. [GitHub] ${it.full_name}\n   ${it.html_url || ''}\n   ${String(it.description || '').slice(0, 200)}`
+                            );
+                        }
+                    } catch { /* ignore */ }
+                }
+            }
+            if (lines.length === 0 && res.error) return { success: false, output: res.error };
             return { success: true, output: lines.join('\n\n') || 'No search results found.' };
         }
 

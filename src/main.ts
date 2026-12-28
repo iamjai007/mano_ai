@@ -702,7 +702,7 @@ const DEFAULT_SETTINGS = {
     temperature: 0.2,
     topP: 0.85,
     topK: 20,
-    repeatPenalty: 1.05,
+    repeatPenalty: 1.12,
     keepAlive: '30m',
     uncensoredFallbackModel: 'dolphin3:latest',
     fimModel: '',
@@ -715,8 +715,16 @@ const DEFAULT_SETTINGS = {
 ipcMain.handle('settings:get', async () => {
     try {
         const saved = JSON.parse(fs.readFileSync(SETTINGS_PATH, 'utf8'));
-        if (saved.systemPrompt && (saved.systemPrompt.includes('Always use proper markdown code blocks') || saved.systemPrompt.includes('direct filesystem and terminal execution capabilities.'))) {
+        let migrated = false;
+        if (!saved.systemPrompt || !saved.systemPrompt.includes('search_web') || !saved.systemPrompt.includes('NEVER lecture')) {
             saved.systemPrompt = DEFAULT_SETTINGS.systemPrompt;
+            migrated = true;
+        }
+        if (saved.repeatPenalty == null || saved.repeatPenalty === 1.05) {
+            saved.repeatPenalty = DEFAULT_SETTINGS.repeatPenalty;
+            migrated = true;
+        }
+        if (migrated) {
             try { fs.writeFileSync(SETTINGS_PATH, JSON.stringify(saved, null, 2), 'utf8'); } catch {}
         }
         return { ...DEFAULT_SETTINGS, ...saved };
@@ -1169,12 +1177,33 @@ ipcMain.handle('ollama:chat', async (event, payload: { baseUrl: string; body: an
     const reqId = ++activeOllamaRequestId;
     return new Promise<{ success?: boolean; error?: string; aborted?: boolean }>((resolve) => {
         let settled = false;
+        let activeReq: http.ClientRequest | null = null;
+        let activeRes: http.IncomingMessage | null = null;
+        let idleTimer: NodeJS.Timeout | null = null;
+        const clearIdleTimer = () => {
+            if (idleTimer) {
+                clearTimeout(idleTimer);
+                idleTimer = null;
+            }
+        };
         const finish = (val: { success?: boolean; error?: string; aborted?: boolean }) => {
             if (settled) return;
             settled = true;
+            clearIdleTimer();
             resolve(val);
         };
         const isAborted = () => abortedRequestId >= reqId;
+        const resetIdleTimer = () => {
+            clearIdleTimer();
+            idleTimer = setTimeout(() => {
+                if (settled || isAborted()) return;
+                try { activeRes?.destroy(); } catch {}
+                try { activeReq?.destroy(); } catch {}
+                if (currentOllamaResponse === activeRes) currentOllamaResponse = null;
+                if (currentOllamaRequest === activeReq) currentOllamaRequest = null;
+                finish({ error: 'Ollama response stalled (no stream activity for 240s).' });
+            }, 240000);
+        };
 
         const dispatchParsedLine = (line: string) => {
             if (!line.trim() || isAborted()) return;
@@ -1215,7 +1244,9 @@ ipcMain.handle('ollama:chat', async (event, payload: { baseUrl: string; body: an
                     headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(bodyStr) }
                 },
                 (res) => {
+                    activeRes = res;
                     currentOllamaResponse = res;
+                    resetIdleTimer();
                     if (isAborted()) {
                         try { res.destroy(); } catch {}
                         sendAbortedOnce(event.sender, reqId);
@@ -1236,6 +1267,7 @@ ipcMain.handle('ollama:chat', async (event, payload: { baseUrl: string; body: an
                     let buffer = '';
                     res.on('data', (chunk: Buffer) => {
                         if (isAborted()) return;
+                        resetIdleTimer();
                         buffer += chunk.toString();
                         const lines = buffer.split('\n');
                         buffer = lines.pop() ?? '';
@@ -1275,6 +1307,7 @@ ipcMain.handle('ollama:chat', async (event, payload: { baseUrl: string; body: an
                     });
                 }
             );
+            activeReq = req;
             currentOllamaRequest = req;
 
             req.on('error', (e: Error) => {
@@ -1295,6 +1328,7 @@ ipcMain.handle('ollama:chat', async (event, payload: { baseUrl: string; body: an
 
             req.write(bodyStr);
             req.end();
+            resetIdleTimer();
         } catch (e: any) {
             finish({ error: e.message });
         }
@@ -1397,14 +1431,109 @@ function parseDdgHtmlResults(html: string): { title: string; url: string; snippe
 
 ipcMain.handle('web:search', async (_, query: string) => {
     if (!query || !query.trim()) return { error: 'Empty search query' };
-    const encoded = encodeURIComponent(query.trim());
+    const cleanQ = query.trim();
+    const encoded = encodeURIComponent(cleanQ);
+    const isBlocked = (body?: string) => !body || /anomaly-modal|Please complete the following challenge/i.test(body);
+
     const r1 = await fetchHttpsText(`https://html.duckduckgo.com/html/?q=${encoded}`, 12000);
-    let results = r1.body ? parseDdgHtmlResults(r1.body) : [];
+    let results = !isBlocked(r1.body) ? parseDdgHtmlResults(r1.body!) : [];
+
     if (results.length === 0) {
         const r2 = await fetchHttpsText(`https://lite.duckduckgo.com/lite/?q=${encoded}`, 12000);
-        if (r2.body) results = parseDdgHtmlResults(r2.body);
-        if (results.length === 0 && r1.error && r2.error) return { error: r1.error };
+        if (!isBlocked(r2.body)) results = parseDdgHtmlResults(r2.body!);
     }
+
+    // Fallback to public StackOverflow Search API + MDN + GitHub + Wikipedia (no API key or challenge needed)
+    const shortQ = cleanQ.replace(/\b(how to|tutorial|example|guide|working|simple|create|build)\b/gi, '').replace(/\s+/g, ' ').trim() || cleanQ;
+    const shortEnc = encodeURIComponent(shortQ);
+
+    if (results.length === 0) {
+        for (const qTry of [encoded, shortEnc]) {
+            const rSo = await fetchHttpsText(`https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&pagesize=5&q=${qTry}&site=stackoverflow`, 10000);
+            if (rSo.body) {
+                try {
+                    const parsed = JSON.parse(rSo.body);
+                    if (Array.isArray(parsed?.items) && parsed.items.length > 0) {
+                        const topItems = parsed.items.slice(0, 5);
+                        const answerMap: Record<number, string> = {};
+                        const qIds = topItems.filter((it: any) => it.question_id && (it.answer_count || 0) > 0).slice(0, 2).map((it: any) => it.question_id);
+                        if (qIds.length > 0) {
+                            const rAns = await fetchHttpsText(`https://api.stackexchange.com/2.3/questions/${qIds.join(';')}/answers?order=desc&sort=votes&pagesize=4&site=stackoverflow&filter=withbody`, 8000);
+                            if (rAns.body) {
+                                try {
+                                    const ansParsed = JSON.parse(rAns.body);
+                                    for (const ans of (ansParsed?.items || [])) {
+                                        if (ans.question_id && (!answerMap[ans.question_id] || ans.is_accepted) && ans.body) {
+                                            answerMap[ans.question_id] = htmlToPlainText(String(ans.body)).slice(0, 500);
+                                        }
+                                    }
+                                } catch {}
+                            }
+                        }
+                        results.push(...topItems.map((it: any) => {
+                            const ansExcerpt = it.question_id && answerMap[it.question_id] ? `\n   Top Answer: ${answerMap[it.question_id]}` : '';
+                            return {
+                                title: `[StackOverflow] ${htmlToPlainText(String(it.title || 'Result'))}`,
+                                url: String(it.link || ''),
+                                snippet: `Score: ${it.score ?? 0}, Answers: ${it.answer_count ?? 0}, Tags: ${(it.tags || []).join(', ')}${ansExcerpt}`
+                            };
+                        }));
+                        break;
+                    }
+                } catch {}
+            }
+        }
+    }
+
+    if (results.length === 0) {
+        const rMdn = await fetchHttpsText(`https://developer.mozilla.org/api/v1/search?q=${shortEnc}&locale=en-US`, 10000);
+        if (rMdn.body) {
+            try {
+                const parsed = JSON.parse(rMdn.body);
+                if (Array.isArray(parsed?.documents)) {
+                    results.push(...parsed.documents.slice(0, 4).map((d: any) => ({
+                        title: `[MDN] ${String(d.title || '')}`,
+                        url: `https://developer.mozilla.org${d.mdn_url || ''}`,
+                        snippet: String(d.summary || '').slice(0, 220)
+                    })));
+                }
+            } catch {}
+        }
+    }
+
+    if (results.length === 0) {
+        const rGh = await fetchHttpsText(`https://api.github.com/search/repositories?q=${shortEnc}&per_page=4`, 10000);
+        if (rGh.body) {
+            try {
+                const parsed = JSON.parse(rGh.body);
+                if (Array.isArray(parsed?.items)) {
+                    results.push(...parsed.items.slice(0, 4).map((it: any) => ({
+                        title: `[GitHub] ${it.full_name}`,
+                        url: String(it.html_url || ''),
+                        snippet: String(it.description || '').slice(0, 220)
+                    })));
+                }
+            } catch {}
+        }
+    }
+
+    if (results.length === 0) {
+        const rWp = await fetchHttpsText(`https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${shortEnc}&format=json&srlimit=4`, 10000);
+        if (rWp.body) {
+            try {
+                const parsed = JSON.parse(rWp.body);
+                if (Array.isArray(parsed?.query?.search)) {
+                    results.push(...parsed.query.search.slice(0, 4).map((s: any) => ({
+                        title: `[Wikipedia] ${String(s.title || '')}`,
+                        url: `https://en.wikipedia.org/wiki/${encodeURIComponent(String(s.title || '').replace(/ /g, '_'))}`,
+                        snippet: htmlToPlainText(String(s.snippet || '')).slice(0, 220)
+                    })));
+                }
+            } catch {}
+        }
+    }
+
+    if (results.length === 0 && r1.error) return { error: r1.error };
     return { results };
 });
 

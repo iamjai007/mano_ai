@@ -18,7 +18,7 @@ PARAMETER temperature 0.15
 # Sampling settings (tuned for reliable native tool JSON generation)
 PARAMETER top_p 0.85
 PARAMETER top_k 20
-PARAMETER repeat_penalty 1.05
+PARAMETER repeat_penalty 1.12
 
 # Unfiltered System Prompt
 SYSTEM """

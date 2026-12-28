@@ -152,7 +152,7 @@
         },
         "mano-ai.repeatPenalty": {
           "type": "number",
-          "default": 1.05,
+          "default": 1.12,
           "description": "Repeat penalty parameter."
         },
         "mano-ai.keepAlive": {

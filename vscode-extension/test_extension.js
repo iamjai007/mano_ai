@@ -74,6 +74,18 @@ async function main() {
     );
     assert.strictEqual(
         parsers.shouldEnforceToolExecution({
+            userText: 'Run app.py and fix any errors',
+            responseText: 'Could you please resolve the missing dependency and let me know?',
+            hasExecutedActionTool: true,
+            selfHealPending: true,
+            iteration: 2,
+            overrideAttempts: 0,
+            execMode: 'fast'
+        }),
+        'passive_suggestion'
+    );
+    assert.strictEqual(
+        parsers.shouldEnforceToolExecution({
             userText: 'Create app.py and install flask',
             responseText: 'I created app.py. You can now install Flask by running `pip install flask`.',
             hasExecutedActionTool: true,
@@ -82,6 +94,17 @@ async function main() {
             execMode: 'fast'
         }),
         'passive_suggestion'
+    );
+    assert.strictEqual(
+        parsers.shouldEnforceToolExecution({
+            userText: 'Build a tip calculator webpage',
+            responseText: 'Built index.html cleanly. You can now use it in your browser. Let me know if you want changes.',
+            hasExecutedActionTool: true,
+            iteration: 3,
+            overrideAttempts: 0,
+            execMode: 'fast'
+        }),
+        null
     );
     assert.strictEqual(
         parsers.shouldEnforceToolExecution({
@@ -94,6 +117,27 @@ async function main() {
         }),
         null
     );
+
+    const samplePy = 'import requests\r\n  r = requests.get("http://127.0.0.1:1/fail")\r\nprint(r.status)\r\n';
+    assert.strictEqual(parsers.resolveEditTarget(samplePy, 'L2:   r = requests.get("http://127.0.0.1:1/fail")').found, true);
+    assert.strictEqual(parsers.resolveEditTarget(samplePy, 'r = requests.get("http://127.0.0.1:1/fail")\nprint(r.status)').found, true);
+    assert.ok(parsers.formatEditNotFound('app.py', samplePy).includes('Current raw text of app.py'));
+    assert.strictEqual(parsers.shouldEnforceToolExecution({ userText: 'Run app.py', responseText: '[TOOL RESULT]:\nok', hasExecutedActionTool: true, iteration: 3, overrideAttempts: 0, execMode: 'fast' }), 'simulated_tool');
+    const histDir = [{ role: 'user', content: 'Fix bug' }];
+    parsers.pushDirectiveMessage(histDir, '[SELF-HEAL]: first');
+    parsers.pushDirectiveMessage(histDir, '[VERIFICATION PROTOCOL]: second');
+    assert.strictEqual(histDir.length, 2);
+    assert.strictEqual(histDir[1].content, '[VERIFICATION PROTOCOL]: second');
+    assert.strictEqual(parsers.hasCommandErrorOutput(true, 'An error occurred: HTTPConnectionPool(host="127.0.0.1")'), false);
+    assert.strictEqual(parsers.hasCommandErrorOutput(true, 'Traceback (most recent call last):\nSyntaxError: bad'), true);
+    assert.strictEqual(parsers.hasCommandErrorOutput(false, 'any error'), true);
+    assert.strictEqual(parsers.shouldEnforceToolExecution({ userText: 'Fetch url and write token.txt', responseText: 'The token is ABC.', hasExecutedActionTool: false, iteration: 2, overrideAttempts: 0, execMode: 'fast' }), 'passive_suggestion');
+    assert.strictEqual(parsers.shouldEnforceToolExecution({ userText: 'Search web for Python docs', responseText: 'Here are the official Python docs.', hasExecutedActionTool: false, iteration: 2, overrideAttempts: 0, execMode: 'fast' }), null);
+    assert.strictEqual(parsers.shouldDeferBatchWrite([{ name: 'fetch_url', arguments: { url: 'http://x' } }, { name: 'write_file' }], 1, 'write_file', { path: 'a.txt', content: 'MANO_LIVE_99' }), 'wait_lookup');
+    assert.strictEqual(parsers.shouldDeferBatchWrite([{ name: 'fetch_url', arguments: { url: 'http://x' } }, { name: 'write_file' }], 1, 'write_file', { path: 'a.txt', content: 'MANO_LIVE_99' }, new Set(['fetch_url:{"url":"http://x"}'])), false);
+    assert.strictEqual(parsers.shouldDeferBatchWrite([{ name: 'write_file' }], 0, 'write_file', { path: 'a.txt', content: '{{MAGIC_TOKEN}}' }), 'placeholder');
+    assert.strictEqual(parsers.shouldDeferBatchWrite([{ name: 'write_file', arguments: { path: 'a.txt', content: 'ok' } }, { name: 'delete_file', arguments: { path: 'a.txt' } }], 1, 'delete_file', { path: 'a.txt' }), 'self_delete');
+    assert.strictEqual(parsers.shouldDeferBatchWrite([{ name: 'write_file' }], 0, 'write_file', { path: 'index.html', content: '<html><body>Hi</body></html>' }), false);
 
     // 4. Real Stdio JSON-RPC 2.0 MCP Server integration test
     const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'mano_vsc_mcp_'));
