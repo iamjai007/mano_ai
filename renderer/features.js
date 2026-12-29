@@ -142,9 +142,18 @@
         });
     };
 
+    const modelCapsCache = new Map();
+
     // ── Model /api/show Capability Probing (U1.1) ─────────────────────────────
     M.probeModelCapabilities = async function (baseUrl, model, state) {
         if (!model || !window.manoApi?.ollamaShow) return null;
+        const cacheKey = `${baseUrl}::${model}`;
+        const cached = modelCapsCache.get(cacheKey);
+        if (cached && Date.now() - cached.ts < 60000) {
+            state.modelCapabilities = state.modelCapabilities || {};
+            state.modelCapabilities[model] = cached.caps;
+            return cached.caps;
+        }
         try {
             const info = await window.manoApi.ollamaShow(baseUrl, model);
             if (!info || info.error) return null;
@@ -165,6 +174,7 @@
 
             state.modelCapabilities = state.modelCapabilities || {};
             state.modelCapabilities[model] = { maxCtx, supportsTools, supportsVision, supportsThinking };
+            modelCapsCache.set(cacheKey, { caps: state.modelCapabilities[model], ts: Date.now() });
             return state.modelCapabilities[model];
         } catch {
             return null;

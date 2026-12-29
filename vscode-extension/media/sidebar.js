@@ -3,6 +3,21 @@
     let isStreaming = false;
     let streamBubble = null;
     let streamRaw = '';
+    let streamRafId = null;
+
+    function cancelStreamRaf() {
+        if (streamRafId !== null) {
+            cancelAnimationFrame(streamRafId);
+            streamRafId = null;
+        }
+    }
+
+    function flushStreamPaint() {
+        streamRafId = null;
+        if (!streamBubble) return;
+        streamBubble.textContent = streamRaw;
+        scrollBottom();
+    }
     let attachments = [];
     let codeBlockStore = new Map();
     let codeSeq = 0;
@@ -420,6 +435,7 @@
                 appendUser(msg.content, msg.turnId);
                 break;
             case 'startStream': {
+                cancelStreamRaf();
                 $('emptyState').style.display = 'none';
                 setSendBtn(true);
                 streamRaw = '';
@@ -433,14 +449,17 @@
             }
             case 'chunk':
                 streamRaw += msg.token || '';
-                if (streamBubble) streamBubble.textContent = streamRaw;
-                scrollBottom();
+                if (streamRafId === null) {
+                    streamRafId = requestAnimationFrame(flushStreamPaint);
+                }
                 break;
             case 'discardStream':
+                cancelStreamRaf();
                 $('activeStreamRow')?.remove();
                 streamBubble = null; streamRaw = '';
                 break;
             case 'finishStream': {
+                cancelStreamRaf();
                 const finalContent = msg.content || streamRaw;
                 if (streamBubble) {
                     streamBubble.innerHTML = renderMarkdown(finalContent, msg.thinking);
@@ -464,6 +483,7 @@
                 break;
             }
             case 'stopped':
+                cancelStreamRaf();
                 if (streamBubble) {
                     streamBubble.innerHTML = renderMarkdown(streamRaw + '\n\n*(Stopped by user)*');
                     streamBubble.id = '';
@@ -473,9 +493,11 @@
                 setSendBtn(false);
                 break;
             case 'idle':
+                cancelStreamRaf();
                 setSendBtn(false);
                 break;
             case 'error':
+                cancelStreamRaf();
                 $('activeStreamRow')?.remove();
                 appendNotice(`Error: ${msg.message}`, 'error');
                 setSendBtn(false);

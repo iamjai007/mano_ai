@@ -2,6 +2,9 @@ import * as http from 'http';
 import * as https from 'https';
 import * as nodeUrl from 'url';
 
+export const httpKeepAliveAgent = new http.Agent({ keepAlive: true, maxSockets: 16, keepAliveMsecs: 30000 });
+export const httpsKeepAliveAgent = new https.Agent({ keepAlive: true, maxSockets: 16, keepAliveMsecs: 30000 });
+
 export interface CloudSettings {
     cloudGeminiKey?: string;
     cloudGroqKey?: string;
@@ -422,6 +425,7 @@ export function streamOpenAiChatRequest(params: {
                     port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
                     path: parsed.pathname + parsed.search,
                     method: 'POST',
+                    agent: parsed.protocol === 'https:' ? httpsKeepAliveAgent : httpKeepAliveAgent,
                     headers
                 },
                 (res) => {
@@ -559,6 +563,7 @@ export function chatOnceOpenAiRequest(target: CloudTarget, body: any, timeoutMs 
                     port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
                     path: parsed.pathname + parsed.search,
                     method: 'POST',
+                    agent: parsed.protocol === 'https:' ? httpsKeepAliveAgent : httpKeepAliveAgent,
                     headers: {
                         'Content-Type': 'application/json',
                         'Content-Length': Buffer.byteLength(bodyStr),

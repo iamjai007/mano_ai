@@ -3,6 +3,10 @@ import * as https from 'https';
 import * as nodeUrl from 'url';
 import { ChatMessage, getMessageChars, partitionIntoAtomicBlocks } from './parsers';
 
+export const httpKeepAliveAgent = new http.Agent({ keepAlive: true, maxSockets: 16, keepAliveMsecs: 30000 });
+export const httpsKeepAliveAgent = new https.Agent({ keepAlive: true, maxSockets: 16, keepAliveMsecs: 30000 });
+const modelCapsCache = new Map<string, { caps: ModelCapabilities; ts: number }>();
+
 export interface ModelCapabilities {
     maxCtx: number;
     supportsTools: boolean;
@@ -404,6 +408,7 @@ export function ollamaJsonRequest(baseUrl: string, endpointPath: string, method:
                     port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
                     path: parsed.pathname + parsed.search,
                     method,
+                    agent: parsed.protocol === 'https:' ? httpsKeepAliveAgent : httpKeepAliveAgent,
                     headers
                 },
                 (res) => {
@@ -436,6 +441,11 @@ export async function probeModelCapabilities(baseUrl: string, model: string, clo
             supportsThinking: hit ? hit.supportsThinking : true
         };
     }
+    const cacheKey = `${baseUrl}::${model}`;
+    const cached = modelCapsCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < 60000) {
+        return cached.caps;
+    }
     const info = await ollamaJsonRequest(baseUrl, '/api/show', 'POST', { model, verbose: false }, 10000);
     if (!info || info.error) return null;
     let maxCtx = 32768;
@@ -449,12 +459,14 @@ export async function probeModelCapabilities(baseUrl: string, model: string, clo
     }
     const caps: string[] = Array.isArray(info.capabilities) ? info.capabilities : [];
     const template = String(info.template || '');
-    return {
+    const resolved: ModelCapabilities = {
         maxCtx,
         supportsTools: caps.includes('tools') || /tool_calls|\.Tools/i.test(template),
         supportsVision: caps.includes('vision') || /vision|clip|llava|vl/i.test(model),
         supportsThinking: caps.includes('thinking') || /think|<think>/i.test(template) || /r1|qwq|qwen3|gpt-oss/i.test(model)
     };
+    modelCapsCache.set(cacheKey, { caps: resolved, ts: Date.now() });
+    return resolved;
 }
 
 export async function listOllamaModels(baseUrl: string): Promise<string[]> {
@@ -521,6 +533,7 @@ function streamCloudChat(
                     port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
                     path: parsed.pathname + parsed.search,
                     method: 'POST',
+                    agent: parsed.protocol === 'https:' ? httpsKeepAliveAgent : httpKeepAliveAgent,
                     headers: {
                         'Content-Type': 'application/json',
                         'Content-Length': Buffer.byteLength(bodyStr),
@@ -642,8 +655,30 @@ export async function streamOllamaChat(
 
     return new Promise((resolve) => {
         let settled = false;
+        let activeReq: http.ClientRequest | null = null;
+        let activeRes: http.IncomingMessage | null = null;
+        let idleTimer: NodeJS.Timeout | null = null;
+        const clearIdle = () => {
+            if (idleTimer) {
+                clearTimeout(idleTimer);
+                idleTimer = null;
+            }
+        };
         const finish = (v: { aborted?: boolean; error?: string; statusCode?: number }) => {
-            if (!settled) { settled = true; resolve(v); }
+            if (!settled) {
+                settled = true;
+                clearIdle();
+                resolve(v);
+            }
+        };
+        const resetIdle = () => {
+            clearIdle();
+            idleTimer = setTimeout(() => {
+                if (settled || abortSignal?.aborted) return;
+                try { activeRes?.destroy(); } catch {}
+                try { activeReq?.destroy(); } catch {}
+                finish({ error: 'Ollama response stalled (no stream activity for 240s).' });
+            }, 240000);
         };
 
         try {
@@ -657,9 +692,12 @@ export async function streamOllamaChat(
                     port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
                     path: parsed.pathname,
                     method: 'POST',
+                    agent: parsed.protocol === 'https:' ? httpsKeepAliveAgent : httpKeepAliveAgent,
                     headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(bodyStr) }
                 },
                 (res) => {
+                    activeRes = res;
+                    resetIdle();
                     if (res.statusCode && res.statusCode >= 400) {
                         let errBody = '';
                         res.on('data', (c: Buffer) => { errBody += c.toString(); });
@@ -691,6 +729,7 @@ export async function streamOllamaChat(
                     let buf = '';
                     res.on('data', (chunk: Buffer) => {
                         if (abortSignal?.aborted) return;
+                        resetIdle();
                         buf += chunk.toString();
                         const lines = buf.split('\n');
                         buf = lines.pop() ?? '';
@@ -708,6 +747,8 @@ export async function streamOllamaChat(
                     });
                 }
             );
+            activeReq = req;
+            resetIdle();
 
             if (abortSignal) {
                 if (abortSignal.aborted) {

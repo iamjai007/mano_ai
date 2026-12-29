@@ -6,7 +6,7 @@ import * as http from 'http';
 import * as https from 'https';
 import { exec, execFile, spawn, ChildProcess } from 'child_process';
 import { CheckpointManager } from './checkpoints';
-import { ollamaJsonRequest } from './ollamaClient';
+import { ollamaJsonRequest, httpKeepAliveAgent, httpsKeepAliveAgent } from './ollamaClient';
 import { callMcpTool, listMcpTools } from './mcpClient';
 import { detectRefusalText, resolveEditTarget, formatEditNotFound } from './parsers';
 
@@ -123,6 +123,7 @@ function fetchHttpText(targetUrl: string, timeoutMs = 15000, redirectsLeft = 5):
         try {
             const lib = targetUrl.startsWith('https') ? https : http;
             const req = lib.get(targetUrl, {
+                agent: targetUrl.startsWith('https') ? httpsKeepAliveAgent : httpKeepAliveAgent,
                 headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ManoAI-VSCode/2.0', Accept: 'text/html,text/plain,*/*' }
             }, (res) => {
                 if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirectsLeft > 0) {
@@ -608,16 +609,17 @@ export async function executeTool(name: string, args: Record<string, any>, ctx: 
                 while ((m = sre.exec(html)) !== null && snippets.length < 8) snippets.push(htmlToPlainText(m[1]));
                 return links.map((l, i) => `${i + 1}. ${l.title}\n   ${l.url}\n   ${snippets[i] || ''}`);
             };
-            const res = await fetchHttpText(`https://html.duckduckgo.com/html/?q=${encoded}`, 12000);
+            const res = await fetchHttpText(`https://html.duckduckgo.com/html/?q=${encoded}`, 8000);
             let lines = !isBlocked(res.body) ? parseHtml(res.body!) : [];
             if (lines.length === 0) {
-                const res2 = await fetchHttpText(`https://lite.duckduckgo.com/lite/?q=${encoded}`, 12000);
+                const res2 = await fetchHttpText(`https://lite.duckduckgo.com/lite/?q=${encoded}`, 8000);
                 if (!isBlocked(res2.body)) lines = parseHtml(res2.body!);
             }
             if (lines.length === 0) {
-                for (const qTry of [encoded, shortEnc]) {
-                    const rSo = await fetchHttpText(`https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&pagesize=5&q=${qTry}&site=stackoverflow`, 10000);
-                    if (rSo.body) {
+                const runSo = async (): Promise<string[]> => {
+                    for (const qTry of (shortEnc !== encoded ? [encoded, shortEnc] : [encoded])) {
+                        const rSo = await fetchHttpText(`https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&pagesize=5&q=${qTry}&site=stackoverflow`, 7000);
+                        if (!rSo.body) continue;
                         try {
                             const parsed = JSON.parse(rSo.body);
                             if (Array.isArray(parsed?.items) && parsed.items.length > 0) {
@@ -626,7 +628,7 @@ export async function executeTool(name: string, args: Record<string, any>, ctx: 
                                 const answerMap: Record<number, string> = {};
                                 const qIds = topItems.filter(it => it.question_id && (it.answer_count || 0) > 0).slice(0, 2).map(it => it.question_id);
                                 if (qIds.length > 0) {
-                                    const rAns = await fetchHttpText(`https://api.stackexchange.com/2.3/questions/${qIds.join(';')}/answers?order=desc&sort=votes&pagesize=4&site=stackoverflow&filter=withbody`, 8000);
+                                    const rAns = await fetchHttpText(`https://api.stackexchange.com/2.3/questions/${qIds.join(';')}/answers?order=desc&sort=votes&pagesize=4&site=stackoverflow&filter=withbody`, 6000);
                                     if (rAns.body) {
                                         try {
                                             const ansParsed = JSON.parse(rAns.body);
@@ -638,43 +640,39 @@ export async function executeTool(name: string, args: Record<string, any>, ctx: 
                                         } catch { /* ignore */ }
                                     }
                                 }
-                                lines = topItems.map((it, i) => {
+                                return topItems.map((it, i) => {
                                     const ansExcerpt = it.question_id && answerMap[it.question_id] ? `\n   Top Answer: ${answerMap[it.question_id]}` : '';
                                     return `${i + 1}. [StackOverflow] ${htmlToPlainText(String(it.title || 'Result'))}\n   ${it.link || ''}\n   Score: ${it.score ?? 0}, Answers: ${it.answer_count ?? 0}${ansExcerpt}`;
                                 });
-                                break;
                             }
                         } catch { /* ignore */ }
                     }
-                }
-            }
-            if (lines.length === 0) {
-                const rMdn = await fetchHttpText(`https://developer.mozilla.org/api/v1/search?q=${shortEnc}&locale=en-US`, 10000);
-                if (rMdn.body) {
+                    return [];
+                };
+                const runMdn = async (): Promise<string[]> => {
+                    const rMdn = await fetchHttpText(`https://developer.mozilla.org/api/v1/search?q=${shortEnc}&locale=en-US`, 7000);
+                    if (!rMdn.body) return [];
                     try {
                         const parsed = JSON.parse(rMdn.body);
-                        if (Array.isArray(parsed?.documents)) {
-                            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                            lines = parsed.documents.slice(0, 4).map((d: any, i: number) =>
-                                `${i + 1}. [MDN] ${d.title || ''}\n   https://developer.mozilla.org${d.mdn_url || ''}\n   ${String(d.summary || '').slice(0, 200)}`
-                            );
-                        }
-                    } catch { /* ignore */ }
-                }
-            }
-            if (lines.length === 0) {
-                const rGh = await fetchHttpText(`https://api.github.com/search/repositories?q=${shortEnc}&per_page=4`, 10000);
-                if (rGh.body) {
+                        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                        return Array.isArray(parsed?.documents) ? parsed.documents.slice(0, 4).map((d: any, i: number) =>
+                            `${i + 1}. [MDN] ${d.title || ''}\n   https://developer.mozilla.org${d.mdn_url || ''}\n   ${String(d.summary || '').slice(0, 200)}`
+                        ) : [];
+                    } catch { return []; }
+                };
+                const runGh = async (): Promise<string[]> => {
+                    const rGh = await fetchHttpText(`https://api.github.com/search/repositories?q=${shortEnc}&per_page=4`, 7000);
+                    if (!rGh.body) return [];
                     try {
                         const parsed = JSON.parse(rGh.body);
-                        if (Array.isArray(parsed?.items)) {
-                            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                            lines = parsed.items.slice(0, 4).map((it: any, i: number) =>
-                                `${i + 1}. [GitHub] ${it.full_name}\n   ${it.html_url || ''}\n   ${String(it.description || '').slice(0, 200)}`
-                            );
-                        }
-                    } catch { /* ignore */ }
-                }
+                        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                        return Array.isArray(parsed?.items) ? parsed.items.slice(0, 4).map((it: any, i: number) =>
+                            `${i + 1}. [GitHub] ${it.full_name}\n   ${it.html_url || ''}\n   ${String(it.description || '').slice(0, 200)}`
+                        ) : [];
+                    } catch { return []; }
+                };
+                const [soLines, mdnLines, ghLines] = await Promise.all([runSo(), runMdn(), runGh()]);
+                lines = soLines.length ? soLines : (mdnLines.length ? mdnLines : ghLines);
             }
             if (lines.length === 0 && res.error) return { success: false, output: res.error };
             return { success: true, output: lines.join('\n\n') || 'No search results found.' };

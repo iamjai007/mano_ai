@@ -7,7 +7,7 @@ import * as http from 'http';
 import * as https from 'https';
 import * as nodeUrl from 'url';
 import { McpManager } from './mcp';
-import { isCloudModel, listCloudModels, resolveCloudTarget, streamOpenAiChatRequest, chatOnceOpenAiRequest } from './cloud';
+import { isCloudModel, listCloudModels, resolveCloudTarget, streamOpenAiChatRequest, chatOnceOpenAiRequest, httpKeepAliveAgent, httpsKeepAliveAgent } from './cloud';
 
 // Ensure child processes do not inherit ELECTRON_RUN_AS_NODE
 delete process.env.ELECTRON_RUN_AS_NODE;
@@ -104,6 +104,7 @@ function ollamaJsonRequest(
                     port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
                     path: parsed.pathname + parsed.search,
                     method,
+                    agent: parsed.protocol === 'https:' ? httpsKeepAliveAgent : httpKeepAliveAgent,
                     headers
                 },
                 (res) => {
@@ -511,22 +512,26 @@ interface BgShellJob {
 }
 const bgShellJobs = new Map<string, BgShellJob>();
 
+let cachedBaseShellEnv: NodeJS.ProcessEnv | null = null;
 function buildCleanShellEnv(): NodeJS.ProcessEnv {
-    const env: NodeJS.ProcessEnv = { ...process.env };
-    delete env.ELECTRON_RUN_AS_NODE;
-    if (process.platform === 'win32') {
-        const pathKey = Object.keys(env).find(k => k.toLowerCase() === 'path') || 'PATH';
-        const parts = (env[pathKey] || '').split(path.delimiter).filter(Boolean);
-        const normal = parts.filter(p => !/\\microsoft\\windowsapps$/i.test(p.trim()));
-        const storeApps = parts.filter(p => /\\microsoft\\windowsapps$/i.test(p.trim()));
-        const localApp = env.LOCALAPPDATA || '';
-        const extraDirs = [
-            path.join(localApp, 'Python', 'bin'),
-            path.join(localApp, 'Python', 'Scripts')
-        ].filter(d => d && fs.existsSync(d) && !normal.some(n => n.toLowerCase() === d.toLowerCase()));
-        env[pathKey] = [...extraDirs, ...normal, ...storeApps].join(path.delimiter);
+    if (!cachedBaseShellEnv) {
+        const env: NodeJS.ProcessEnv = { ...process.env };
+        delete env.ELECTRON_RUN_AS_NODE;
+        if (process.platform === 'win32') {
+            const pathKey = Object.keys(env).find(k => k.toLowerCase() === 'path') || 'PATH';
+            const parts = (env[pathKey] || '').split(path.delimiter).filter(Boolean);
+            const normal = parts.filter(p => !/\\microsoft\\windowsapps$/i.test(p.trim()));
+            const storeApps = parts.filter(p => /\\microsoft\\windowsapps$/i.test(p.trim()));
+            const localApp = env.LOCALAPPDATA || '';
+            const extraDirs = [
+                path.join(localApp, 'Python', 'bin'),
+                path.join(localApp, 'Python', 'Scripts')
+            ].filter(d => d && fs.existsSync(d) && !normal.some(n => n.toLowerCase() === d.toLowerCase()));
+            env[pathKey] = [...extraDirs, ...normal, ...storeApps].join(path.delimiter);
+        }
+        cachedBaseShellEnv = env;
     }
-    return env;
+    return { ...cachedBaseShellEnv };
 }
 
 ipcMain.handle('shell:execute', async (_, command: string, cwd?: string) => {
@@ -853,7 +858,7 @@ ipcMain.handle('sessions:save', async (_, workspacePath: string, sessionId: stri
         migrateLegacyChatIfNeeded(workspacePath);
         const sessDir = getWorkspaceSessionsDir(workspacePath);
         const indexPath = path.join(sessDir, 'index.json');
-        fs.writeFileSync(path.join(sessDir, `${sessionId}.json`), JSON.stringify(data, null, 2), 'utf8');
+        fs.writeFileSync(path.join(sessDir, `${sessionId}.json`), JSON.stringify(data), 'utf8');
 
         const index = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
         let meta = index.sessions.find((s: any) => s.id === sessionId);
@@ -921,7 +926,7 @@ ipcMain.handle('chat:saveHistory', async (_, workspacePath: string, data: any) =
         const indexPath = path.join(sessDir, 'index.json');
         const index = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
         const sid = index.activeSessionId || 'default';
-        fs.writeFileSync(path.join(sessDir, `${sid}.json`), JSON.stringify(data, null, 2), 'utf8');
+        fs.writeFileSync(path.join(sessDir, `${sid}.json`), JSON.stringify(data), 'utf8');
         const meta = index.sessions.find((s: any) => s.id === sid);
         if (meta) {
             meta.updatedAt = Date.now();
@@ -1145,6 +1150,7 @@ ipcMain.handle('ollama:generate', async (_, payload: { baseUrl: string; body: an
                     port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
                     path: parsed.pathname,
                     method: 'POST',
+                    agent: parsed.protocol === 'https:' ? httpsKeepAliveAgent : httpKeepAliveAgent,
                     headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(bodyStr) }
                 },
                 (res) => {
@@ -1179,6 +1185,7 @@ ipcMain.handle('ollama:pull', async (event, baseUrl: string, modelName: string) 
                     port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
                     path: parsed.pathname,
                     method: 'POST',
+                    agent: parsed.protocol === 'https:' ? httpsKeepAliveAgent : httpKeepAliveAgent,
                     headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(bodyStr) }
                 },
                 (res) => {
@@ -1297,6 +1304,7 @@ ipcMain.handle('ollama:chat', async (event, payload: { baseUrl: string; body: an
                     port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
                     path: parsed.pathname,
                     method: 'POST',
+                    agent: parsed.protocol === 'https:' ? httpsKeepAliveAgent : httpKeepAliveAgent,
                     headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(bodyStr) }
                 },
                 (res) => {
@@ -1413,6 +1421,7 @@ function fetchHttpsText(targetUrl: string, timeoutMs = 15000, redirectsLeft = 5)
         try {
             const lib = targetUrl.startsWith('https') ? https : http;
             const req = lib.get(targetUrl, {
+                agent: targetUrl.startsWith('https') ? httpsKeepAliveAgent : httpKeepAliveAgent,
                 headers: {
                     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ManoAI/2.0',
                     'Accept': 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8'
@@ -1491,22 +1500,23 @@ ipcMain.handle('web:search', async (_, query: string) => {
     const encoded = encodeURIComponent(cleanQ);
     const isBlocked = (body?: string) => !body || /anomaly-modal|Please complete the following challenge/i.test(body);
 
-    const r1 = await fetchHttpsText(`https://html.duckduckgo.com/html/?q=${encoded}`, 12000);
+    const r1 = await fetchHttpsText(`https://html.duckduckgo.com/html/?q=${encoded}`, 8000);
     let results = !isBlocked(r1.body) ? parseDdgHtmlResults(r1.body!) : [];
 
     if (results.length === 0) {
-        const r2 = await fetchHttpsText(`https://lite.duckduckgo.com/lite/?q=${encoded}`, 12000);
+        const r2 = await fetchHttpsText(`https://lite.duckduckgo.com/lite/?q=${encoded}`, 8000);
         if (!isBlocked(r2.body)) results = parseDdgHtmlResults(r2.body!);
     }
 
-    // Fallback to public StackOverflow Search API + MDN + GitHub + Wikipedia (no API key or challenge needed)
+    // Fallback to parallel StackOverflow + MDN + GitHub + Wikipedia lookups when DDG is blocked/empty
     const shortQ = cleanQ.replace(/\b(how to|tutorial|example|guide|working|simple|create|build)\b/gi, '').replace(/\s+/g, ' ').trim() || cleanQ;
     const shortEnc = encodeURIComponent(shortQ);
 
     if (results.length === 0) {
-        for (const qTry of [encoded, shortEnc]) {
-            const rSo = await fetchHttpsText(`https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&pagesize=5&q=${qTry}&site=stackoverflow`, 10000);
-            if (rSo.body) {
+        const searchSo = async () => {
+            for (const qTry of (shortEnc !== encoded ? [encoded, shortEnc] : [encoded])) {
+                const rSo = await fetchHttpsText(`https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&pagesize=5&q=${qTry}&site=stackoverflow`, 7000);
+                if (!rSo.body) continue;
                 try {
                     const parsed = JSON.parse(rSo.body);
                     if (Array.isArray(parsed?.items) && parsed.items.length > 0) {
@@ -1514,7 +1524,7 @@ ipcMain.handle('web:search', async (_, query: string) => {
                         const answerMap: Record<number, string> = {};
                         const qIds = topItems.filter((it: any) => it.question_id && (it.answer_count || 0) > 0).slice(0, 2).map((it: any) => it.question_id);
                         if (qIds.length > 0) {
-                            const rAns = await fetchHttpsText(`https://api.stackexchange.com/2.3/questions/${qIds.join(';')}/answers?order=desc&sort=votes&pagesize=4&site=stackoverflow&filter=withbody`, 8000);
+                            const rAns = await fetchHttpsText(`https://api.stackexchange.com/2.3/questions/${qIds.join(';')}/answers?order=desc&sort=votes&pagesize=4&site=stackoverflow&filter=withbody`, 6000);
                             if (rAns.body) {
                                 try {
                                     const ansParsed = JSON.parse(rAns.body);
@@ -1526,67 +1536,57 @@ ipcMain.handle('web:search', async (_, query: string) => {
                                 } catch {}
                             }
                         }
-                        results.push(...topItems.map((it: any) => {
+                        return topItems.map((it: any) => {
                             const ansExcerpt = it.question_id && answerMap[it.question_id] ? `\n   Top Answer: ${answerMap[it.question_id]}` : '';
                             return {
                                 title: `[StackOverflow] ${htmlToPlainText(String(it.title || 'Result'))}`,
                                 url: String(it.link || ''),
                                 snippet: `Score: ${it.score ?? 0}, Answers: ${it.answer_count ?? 0}, Tags: ${(it.tags || []).join(', ')}${ansExcerpt}`
                             };
-                        }));
-                        break;
+                        });
                     }
                 } catch {}
             }
-        }
-    }
-
-    if (results.length === 0) {
-        const rMdn = await fetchHttpsText(`https://developer.mozilla.org/api/v1/search?q=${shortEnc}&locale=en-US`, 10000);
-        if (rMdn.body) {
+            return [];
+        };
+        const searchMdn = async () => {
+            const rMdn = await fetchHttpsText(`https://developer.mozilla.org/api/v1/search?q=${shortEnc}&locale=en-US`, 7000);
+            if (!rMdn.body) return [];
             try {
                 const parsed = JSON.parse(rMdn.body);
-                if (Array.isArray(parsed?.documents)) {
-                    results.push(...parsed.documents.slice(0, 4).map((d: any) => ({
-                        title: `[MDN] ${String(d.title || '')}`,
-                        url: `https://developer.mozilla.org${d.mdn_url || ''}`,
-                        snippet: String(d.summary || '').slice(0, 220)
-                    })));
-                }
-            } catch {}
-        }
-    }
-
-    if (results.length === 0) {
-        const rGh = await fetchHttpsText(`https://api.github.com/search/repositories?q=${shortEnc}&per_page=4`, 10000);
-        if (rGh.body) {
+                return Array.isArray(parsed?.documents) ? parsed.documents.slice(0, 4).map((d: any) => ({
+                    title: `[MDN] ${String(d.title || '')}`,
+                    url: `https://developer.mozilla.org${d.mdn_url || ''}`,
+                    snippet: String(d.summary || '').slice(0, 220)
+                })) : [];
+            } catch { return []; }
+        };
+        const searchGh = async () => {
+            const rGh = await fetchHttpsText(`https://api.github.com/search/repositories?q=${shortEnc}&per_page=4`, 7000);
+            if (!rGh.body) return [];
             try {
                 const parsed = JSON.parse(rGh.body);
-                if (Array.isArray(parsed?.items)) {
-                    results.push(...parsed.items.slice(0, 4).map((it: any) => ({
-                        title: `[GitHub] ${it.full_name}`,
-                        url: String(it.html_url || ''),
-                        snippet: String(it.description || '').slice(0, 220)
-                    })));
-                }
-            } catch {}
-        }
-    }
-
-    if (results.length === 0) {
-        const rWp = await fetchHttpsText(`https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${shortEnc}&format=json&srlimit=4`, 10000);
-        if (rWp.body) {
+                return Array.isArray(parsed?.items) ? parsed.items.slice(0, 4).map((it: any) => ({
+                    title: `[GitHub] ${it.full_name}`,
+                    url: String(it.html_url || ''),
+                    snippet: String(it.description || '').slice(0, 220)
+                })) : [];
+            } catch { return []; }
+        };
+        const searchWp = async () => {
+            const rWp = await fetchHttpsText(`https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${shortEnc}&format=json&srlimit=4`, 7000);
+            if (!rWp.body) return [];
             try {
                 const parsed = JSON.parse(rWp.body);
-                if (Array.isArray(parsed?.query?.search)) {
-                    results.push(...parsed.query.search.slice(0, 4).map((s: any) => ({
-                        title: `[Wikipedia] ${String(s.title || '')}`,
-                        url: `https://en.wikipedia.org/wiki/${encodeURIComponent(String(s.title || '').replace(/ /g, '_'))}`,
-                        snippet: htmlToPlainText(String(s.snippet || '')).slice(0, 220)
-                    })));
-                }
-            } catch {}
-        }
+                return Array.isArray(parsed?.query?.search) ? parsed.query.search.slice(0, 4).map((s: any) => ({
+                    title: `[Wikipedia] ${String(s.title || '')}`,
+                    url: `https://en.wikipedia.org/wiki/${encodeURIComponent(String(s.title || '').replace(/ /g, '_'))}`,
+                    snippet: htmlToPlainText(String(s.snippet || '')).slice(0, 220)
+                })) : [];
+            } catch { return []; }
+        };
+        const [soRes, mdnRes, ghRes, wpRes] = await Promise.all([searchSo(), searchMdn(), searchGh(), searchWp()]);
+        results = (soRes.length ? soRes : mdnRes.length ? mdnRes : ghRes.length ? ghRes : wpRes);
     }
 
     if (results.length === 0 && r1.error) return { error: r1.error };

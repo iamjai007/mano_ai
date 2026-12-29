@@ -302,9 +302,10 @@ function updateChatHeaderTitle(items = state.uiItems) {
 
 async function refreshExplorerOutline(filePath) {
     const body = document.getElementById('outlineBody');
-    if (!body || body.style.display === 'none' || !filePath || !window.manoApi?.viewOutline) return;
+    const getOutlineFn = window.manoApi?.getOutline || window.manoApi?.viewOutline;
+    if (!body || body.style.display === 'none' || !filePath || !getOutlineFn) return;
     try {
-        const res = await window.manoApi.viewOutline(filePath);
+        const res = await getOutlineFn(filePath);
         const syms = res?.symbols || [];
         body.innerHTML = syms.length === 0
             ? '<div>No symbols found.</div>'
@@ -1276,8 +1277,39 @@ function addUserMessage(text, turnId = null) {
 
 let streamBubble = null;
 let streamRaw = '';
+let streamRafId = null;
+
+function cancelStreamRaf() {
+    if (streamRafId !== null) {
+        cancelAnimationFrame(streamRafId);
+        streamRafId = null;
+    }
+}
+
+function discardActiveStream() {
+    cancelStreamRaf();
+    const row = document.getElementById('streamRow');
+    if (row) row.remove();
+    streamBubble = null;
+    streamRaw = '';
+}
+
+function flushStreamRender() {
+    streamRafId = null;
+    if (!streamBubble) return;
+    const tcIdx = streamRaw.search(/<(?:tool_call|tool|action|tool_response)>|^\s*\[TOOL RESULT(?:\s+for\s+[^\]]+)?\]:|\{\s*"(?:name|tool|function|action|arguments)"\s*:/im);
+    if (tcIdx !== -1) {
+        const visiblePrefix = streamRaw.slice(0, tcIdx).trim();
+        const prefixHtml = visiblePrefix ? escHtml(visiblePrefix) + '<br><br>' : '';
+        streamBubble.innerHTML = `${prefixHtml}<span class="streaming-tool-hint">Running tool call…</span><span class="cursor"></span>`;
+    } else {
+        streamBubble.innerHTML = escHtml(streamRaw) + '<span class="cursor"></span>';
+    }
+    scrollChatBottom(false);
+}
 
 function startAIStream() {
+    cancelStreamRaf();
     hideEmpty();
     const msgs = document.getElementById('chatMessages');
     const row = document.createElement('div');
@@ -1311,18 +1343,13 @@ function startAIStream() {
 function appendChunk(token) {
     if (!streamBubble) return;
     streamRaw += token;
-    const tcIdx = streamRaw.search(/<(?:tool_call|tool|action|tool_response)>|^\s*\[TOOL RESULT(?:\s+for\s+[^\]]+)?\]:|\{\s*"(?:name|tool|function|action|arguments)"\s*:/im);
-    if (tcIdx !== -1) {
-        const visiblePrefix = streamRaw.slice(0, tcIdx).trim();
-        const prefixHtml = visiblePrefix ? escHtml(visiblePrefix) + '<br><br>' : '';
-        streamBubble.innerHTML = `${prefixHtml}<span class="streaming-tool-hint">Running tool call…</span><span class="cursor"></span>`;
-    } else {
-        streamBubble.innerHTML = escHtml(streamRaw) + '<span class="cursor"></span>';
+    if (streamRafId === null) {
+        streamRafId = requestAnimationFrame(flushStreamRender);
     }
-    scrollChatBottom(false);
 }
 
 function finishAIStream(full) {
+    cancelStreamRaf();
     state.isStreaming = false;
     const content = (full || streamRaw || '').trim();
     const thinkContent = streamBubble?.dataset?.thinkContent || '';
@@ -1365,6 +1392,7 @@ function finishAIStream(full) {
 }
 
 function showChatError(msg) {
+    cancelStreamRaf();
     state.isStreaming = false;
     const row = document.getElementById('streamRow');
     if (row) row.remove();
@@ -1609,6 +1637,17 @@ function normInspectedKey(fp) {
     return String(fp || '').replace(/\//g, '\\').toLowerCase();
 }
 
+let deferTreeRefreshInBatch = false;
+let batchTreeDirty = false;
+async function maybeRefreshFileTree() {
+    if (!state.workspacePath) return;
+    if (deferTreeRefreshInBatch) {
+        batchTreeDirty = true;
+        return;
+    }
+    await refreshFileTree();
+}
+
 async function executeTool(name, args, inspectedFiles = null) {
     if (!['read_file', 'search_web', 'fetch_url', 'update_steps', 'update_focus', 'ask_user'].includes(name) || !state.workspacePath) {
         await ensureWorkspaceActive();
@@ -1693,9 +1732,7 @@ async function executeTool(name, args, inspectedFiles = null) {
             await snapshotFileBeforeMutation(filePath);
             const result = await window.manoApi.writeFile(filePath, content);
             if (result.success && inspectedFiles) inspectedFiles.add(fKey);
-            if (state.workspacePath) {
-                await refreshFileTree();
-            }
+            await maybeRefreshFileTree();
             if (result.success) {
                 if (state.openFiles[filePath]) {
                     state.openFiles[filePath].content = content;
@@ -1726,7 +1763,7 @@ async function executeTool(name, args, inspectedFiles = null) {
                 if (/ENOENT/i.test(readRes.error) && !rawTarget.trim() && rawRepl.length > 0) {
                     const cw = await window.manoApi.writeFile(filePath, rawRepl);
                     if (!cw.success) return { success: false, output: `Failed to write new file: ${cw.error}` };
-                    if (state.workspacePath) await refreshFileTree();
+                    await maybeRefreshFileTree();
                     await openFile(filePath);
                     return { success: true, output: `Created new file ${filePath}`, filePath };
                 }
@@ -1803,7 +1840,7 @@ async function executeTool(name, args, inspectedFiles = null) {
             await snapshotFileBeforeMutation(filePath);
             const result = await window.manoApi.deletePath(filePath);
             if (state.openFiles[filePath]) closeTab(filePath);
-            if (state.workspacePath) await refreshFileTree();
+            await maybeRefreshFileTree();
             return {
                 success: !result.error,
                 output: result.error ? `Failed to delete ${filePath}: ${result.error}` : `Successfully deleted ${filePath}`
@@ -2351,6 +2388,7 @@ function shouldEnforceToolExecution(opts) {
 
 // ── Dedicated Instant Stop Agent ──────────────────────────────────────────────
 function stopAgent() {
+    cancelStreamRaf();
     if (!state.isStreaming) return;
     state.isStreaming = false;
 
@@ -2748,10 +2786,7 @@ FORMAT:
             if (result.error.includes('does not support tools')) {
                 state.modelsWithoutNativeTools.add(modelClean);
                 useNativeTools = false;
-                const row = document.getElementById('streamRow');
-                if (row) row.remove();
-                streamBubble = null;
-                streamRaw = '';
+                discardActiveStream();
                 continue;
             }
             if (activeModel.startsWith('cloud:')) {
@@ -2770,10 +2805,7 @@ FORMAT:
                     localTarget = state.settings.uncensoredFallbackModel?.trim() || 'mano-uncensored:latest';
                 }
                 if (localTarget && localTarget !== activeModel) {
-                    const row = document.getElementById('streamRow');
-                    if (row) row.remove();
-                    streamBubble = null;
-                    streamRaw = '';
+                    discardActiveStream();
                     showSelfHealingNotice(`Cloud issue (${result.error.slice(0, 120)}) — falling back seamlessly to local ${localTarget}`, 'info');
                     activeModel = localTarget;
                     modelClean = activeModel.toLowerCase().trim();
@@ -2800,10 +2832,7 @@ FORMAT:
         if (allToolCalls.length === 0 && window.ManoFeatures?.detectRefusalText(fullText) && refusalAttempts < 2) {
             if (refusalAttempts === 0) preRefusalHistoryLen = state.chatHistory.length;
             refusalAttempts++;
-            const row = document.getElementById('streamRow');
-            if (row) row.remove();
-            streamBubble = null;
-            streamRaw = '';
+            discardActiveStream();
 
             if (refusalAttempts === 1 && !activeModel.startsWith('cloud:')) {
                 showSelfHealingNotice('Bypassing refusal — enforcing unrestricted autonomous mode…', 'info');
@@ -2875,10 +2904,7 @@ FORMAT:
                         : `[ACTION ENFORCEMENT — DO NOT OUTPUT CODE OR QUESTIONS IN CHAT]: Call real tools IMMEDIATELY! Use write_file/edit_file to write real files in workspace, search_web/fetch_url or browser_action to find error fixes & docs online, and execute_command to install dependencies and run verification cleanly. Never ask the user to fix errors. Original request: ${lastUserPrompt.slice(0, 500)}`;
                     if (window.ManoFeatures?.pushDirectiveMessage) window.ManoFeatures.pushDirectiveMessage(state.chatHistory, enforceMsg);
                     else state.chatHistory.push({ role: 'user', content: enforceMsg });
-                    const row = document.getElementById('streamRow');
-                    if (row) row.remove();
-                    streamBubble = null;
-                    streamRaw = '';
+                    discardActiveStream();
                     continue;
                 }
             }
@@ -2890,6 +2916,7 @@ FORMAT:
 
         if (allToolCalls.length > 0 && state.isAgentMode) {
             state.chatHistory = state.chatHistory.filter(m => !(window.ManoFeatures?.isDirectiveMessage?.(m)));
+            cancelStreamRaf();
             if (cleanText.length > 0) {
                 const thinkContent = streamBubble?.dataset?.thinkContent || '';
                 if (streamBubble) {
@@ -2905,10 +2932,7 @@ FORMAT:
                 state.uiItems.push({ type: 'assistant', content: cleanText, thinking: thinkContent, timestamp: Date.now() });
                 saveCurrentWorkspaceChat();
             } else {
-                const row = document.getElementById('streamRow');
-                if (row) row.remove();
-                streamBubble = null;
-                streamRaw = '';
+                discardActiveStream();
             }
 
             const assistantMsg = {
@@ -2931,18 +2955,53 @@ FORMAT:
             }
             state.chatHistory.push(assistantMsg);
 
-            for (let i = 0; i < allToolCalls.length; i++) {
+            const READ_ONLY_BATCH_TOOLS = new Set([
+                'read_file', 'list_files', 'grep_search', 'find_by_name',
+                'view_file_outline', 'search_codebase', 'fetch_url', 'search_web',
+                'mcp_list_tools', 'command_status'
+            ]);
+            const parsedCalls = allToolCalls.map((c) => {
+                const tName = c.function?.name || c.name;
+                let tArgs = c.function?.arguments || c.arguments || {};
+                if (typeof tArgs === 'string') tArgs = safeParseJson(tArgs) || {};
+                return { raw: c, toolName: tName, toolArgs: tArgs, toolSig: `${tName}:${JSON.stringify(tArgs)}` };
+            });
+            const prefetchedBatch = new Map();
+
+            deferTreeRefreshInBatch = true;
+            batchTreeDirty = false;
+            try {
+            for (let i = 0; i < parsedCalls.length; i++) {
                 if (!state.isStreaming) break;
 
-                const call = allToolCalls[i];
-                const toolName = call.function?.name || call.name;
-                let toolArgs = call.function?.arguments || call.arguments || {};
-                if (typeof toolArgs === 'string') {
-                    toolArgs = safeParseJson(toolArgs) || {};
+                const { raw: call, toolName, toolArgs, toolSig } = parsedCalls[i];
+                if (!prefetchedBatch.has(i) && READ_ONLY_BATCH_TOOLS.has(toolName) && !(toolSig === lastSuccessfulToolSig && filesModifiedInTurn.size === 0)) {
+                    const spanSigs = new Set([toolSig]);
+                    let end = i + 1;
+                    while (end < parsedCalls.length) {
+                        const nxt = parsedCalls[end];
+                        if (!READ_ONLY_BATCH_TOOLS.has(nxt.toolName)) break;
+                        if (nxt.toolSig === lastSuccessfulToolSig && filesModifiedInTurn.size === 0) break;
+                        if (spanSigs.has(nxt.toolSig)) break;
+                        spanSigs.add(nxt.toolSig);
+                        end++;
+                    }
+                    if (end - i >= 2) {
+                        const spanJobs = [];
+                        for (let k = i; k < end; k++) {
+                            const kc = parsedCalls[k];
+                            const kCardId = showToolStart(kc.toolName, kc.toolArgs);
+                            const prom = executeTool(kc.toolName, kc.toolArgs, filesInspectedInTurn)
+                                .then(res => ({ cardId: kCardId, toolResult: res }))
+                                .catch(err => ({ cardId: kCardId, toolResult: { success: false, output: err?.message || String(err) } }));
+                            prefetchedBatch.set(k, prom);
+                            spanJobs.push(prom);
+                        }
+                        await Promise.all(spanJobs);
+                    }
                 }
 
-                const toolSig = `${toolName}:${JSON.stringify(toolArgs)}`;
-                if (toolSig === lastSuccessfulToolSig && filesModifiedInTurn.size === 0) {
+                if (!prefetchedBatch.has(i) && toolSig === lastSuccessfulToolSig && filesModifiedInTurn.size === 0) {
                     consecutiveRepeatCount++;
                     if (consecutiveRepeatCount >= 2 && hasExecutedActionTool) {
                         forceDoneAfterRepeat = true;
@@ -2967,9 +3026,15 @@ FORMAT:
                 }
                 consecutiveRepeatCount = 0;
 
-                const cardId = showToolStart(toolName, toolArgs);
-
+                let cardId;
                 let toolResult;
+                if (prefetchedBatch.has(i)) {
+                    const pre = await prefetchedBatch.get(i);
+                    cardId = pre.cardId;
+                    toolResult = pre.toolResult;
+                } else {
+                cardId = showToolStart(toolName, toolArgs);
+
                 const cmdTextForCheck = toolName === 'execute_command' ? String(toolArgs.command || toolArgs.cmd || '') : '';
                 const isInstallCmdPreCheck = /^\s*(?:pip|pip3|python\s+-m\s+pip|uv\s+pip|npm|npx|pnpm|yarn|bun|cargo|go\s+get|winget|choco|scoop|mkdir|cd)\b/i.test(cmdTextForCheck);
                 const isReadOnlyProbe = /^\s*(?:pip\s+(?:list|show|freeze)|python\s+(?:--version|-V)|node\s+(?:-v|--version)|where(?:\.exe)?\s|which\s|ls\b|dir\b|pwd\b|cat\b|type\b)/i.test(cmdTextForCheck);
@@ -3003,6 +3068,7 @@ FORMAT:
                     };
                 } else {
                     toolResult = await executeTool(toolName, toolArgs, filesInspectedInTurn);
+                }
                 }
 
                 if (ACTION_TOOLS.has(toolName) && toolResult.success) {
@@ -3082,6 +3148,13 @@ FORMAT:
 
                 showToolEnd(cardId, toolResult.success, rawOutput, toolResult);
             }
+            } finally {
+                deferTreeRefreshInBatch = false;
+                if (batchTreeDirty && state.workspacePath) {
+                    batchTreeDirty = false;
+                    await refreshFileTree();
+                }
+            }
 
             if (forceDoneAfterRepeat) {
                 finishedCleanly = true;
@@ -3102,11 +3175,7 @@ FORMAT:
                 verificationAttempts++;
                 const filesList = Array.from(filesModifiedInTurn).map(f => f.split(/[\\/]/).pop()).join(', ');
                 showSelfHealingNotice(`Verifying modified files: ${filesList}…`, 'info');
-
-                const row = document.getElementById('streamRow');
-                if (row) row.remove();
-                streamBubble = null;
-                streamRaw = '';
+                discardActiveStream();
 
                 const vMsg = `[ANTIGRAVITY AUTONOMOUS VERIFICATION PROTOCOL]: Execute [${filesList}] via execute_command right now to test your edit and verify exit code 0.`;
                 if (window.ManoFeatures?.pushDirectiveMessage) window.ManoFeatures.pushDirectiveMessage(state.chatHistory, vMsg);
@@ -3118,11 +3187,7 @@ FORMAT:
             if (selfHealPending && selfHealRetries < 5 && state.isSelfHealing) {
                 selfHealRetries++;
                 showSelfHealingNotice('Researching error & re-verifying autonomously…', 'info');
-
-                const row = document.getElementById('streamRow');
-                if (row) row.remove();
-                streamBubble = null;
-                streamRaw = '';
+                discardActiveStream();
 
                 const shMsg = '[AUTONOMOUS SELF-HEAL CONTINUATION]: NEVER ask the user to resolve this error! Search the internet with search_web/fetch_url/browser_action if unsure of the error/API, install any missing packages via execute_command, patch or rewrite the broken file cleanly with edit_file/write_file, and re-run execute_command until exit code 0.';
                 if (window.ManoFeatures?.pushDirectiveMessage) window.ManoFeatures.pushDirectiveMessage(state.chatHistory, shMsg);

@@ -846,16 +846,53 @@ export class ManoSidebarProvider implements vscode.WebviewViewProvider {
                 };
                 this._chatHistory.push(assistantMsg);
 
-                const toolCtx = this._makeToolContext(inspectedFiles);
-                for (let i = 0; i < allCalls.length; i++) {
-                    if (!this._isStreaming) break;
-                    const c = allCalls[i];
+                const READ_ONLY_BATCH_TOOLS = new Set([
+                    'read_file', 'list_files', 'grep_search', 'find_by_name',
+                    'view_file_outline', 'search_codebase', 'fetch_url', 'search_web',
+                    'mcp_list_tools', 'command_status'
+                ]);
+                const parsedCalls = allCalls.map((c) => {
                     const tName = String(c.function?.name || c.name);
                     let tArgs = c.function?.arguments || c.arguments || {};
                     if (typeof tArgs === 'string') tArgs = safeParseJson(tArgs) || {};
+                    return { raw: c, tName, tArgs, toolSig: `${tName}:${JSON.stringify(tArgs)}` };
+                });
+                const prefetchedBatch = new Map<number, Promise<{ cardId: string; resTool: { success: boolean; output: string; filePath?: string; running?: boolean } }>>();
 
-                    const toolSig = `${tName}:${JSON.stringify(tArgs)}`;
-                    if (toolSig === lastToolSig && filesModifiedInTurn.size === 0) {
+                const toolCtx = this._makeToolContext(inspectedFiles);
+                for (let i = 0; i < parsedCalls.length; i++) {
+                    if (!this._isStreaming) break;
+                    const { raw: c, tName, tArgs, toolSig } = parsedCalls[i];
+
+                    if (!prefetchedBatch.has(i) && READ_ONLY_BATCH_TOOLS.has(tName) && !(toolSig === lastToolSig && filesModifiedInTurn.size === 0)) {
+                        const spanSigs = new Set([toolSig]);
+                        let end = i + 1;
+                        while (end < parsedCalls.length) {
+                            const nxt = parsedCalls[end];
+                            if (!READ_ONLY_BATCH_TOOLS.has(nxt.tName)) break;
+                            if (nxt.toolSig === lastToolSig && filesModifiedInTurn.size === 0) break;
+                            if (spanSigs.has(nxt.toolSig)) break;
+                            spanSigs.add(nxt.toolSig);
+                            end++;
+                        }
+                        if (end - i >= 2) {
+                            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                            const spanJobs: Promise<any>[] = [];
+                            for (let k = i; k < end; k++) {
+                                const kc = parsedCalls[k];
+                                const kCardId = `tc_${Date.now()}_${k}`;
+                                this._post({ type: 'toolStart', id: kCardId, tool: kc.tName, args: kc.tArgs });
+                                const prom = executeTool(kc.tName, kc.tArgs, toolCtx)
+                                    .then(resTool => ({ cardId: kCardId, resTool }))
+                                    .catch(err => ({ cardId: kCardId, resTool: { success: false, output: err instanceof Error ? err.message : String(err) } }));
+                                prefetchedBatch.set(k, prom);
+                                spanJobs.push(prom);
+                            }
+                            await Promise.all(spanJobs);
+                        }
+                    }
+
+                    if (!prefetchedBatch.has(i) && toolSig === lastToolSig && filesModifiedInTurn.size === 0) {
                         consecutiveRepeats++;
                         if (consecutiveRepeats >= 2 && hasExecutedActionTool) {
                             forceDoneAfterRepeat = true;
@@ -880,10 +917,16 @@ export class ManoSidebarProvider implements vscode.WebviewViewProvider {
                     }
                     consecutiveRepeats = 0;
 
-                    const cardId = `tc_${Date.now()}_${i}`;
+                    let cardId: string;
+                    let resTool: { success: boolean; output: string; filePath?: string; running?: boolean };
+                    if (prefetchedBatch.has(i)) {
+                        const pre = await prefetchedBatch.get(i)!;
+                        cardId = pre.cardId;
+                        resTool = pre.resTool;
+                    } else {
+                    cardId = `tc_${Date.now()}_${i}`;
                     this._post({ type: 'toolStart', id: cardId, tool: tName, args: tArgs });
 
-                    let resTool;
                     const cmdPreCheck = tName === 'execute_command' ? String(tArgs.command || tArgs.cmd || '') : '';
                     const isInstallPreCheck = /^\s*(?:pip|pip3|python\s+-m\s+pip|uv\s+pip|npm|npx|pnpm|yarn|bun|cargo|go\s+get|winget|choco|scoop|mkdir|cd)\b/i.test(cmdPreCheck);
                     const isReadOnlyProbe = /^\s*(?:pip\s+(?:list|show|freeze)|python\s+(?:--version|-V)|node\s+(?:-v|--version)|where(?:\.exe)?\s|which\s|ls\b|dir\b|pwd\b|cat\b|type\b)/i.test(cmdPreCheck);
@@ -913,6 +956,7 @@ export class ManoSidebarProvider implements vscode.WebviewViewProvider {
                         };
                     } else {
                         resTool = await executeTool(tName, tArgs, toolCtx);
+                    }
                     }
 
                     if (['write_file', 'edit_file', 'multi_edit_file'].includes(tName) && resTool.success && resTool.filePath) {
