@@ -9,42 +9,39 @@
 </head>
 <body>
 <div class="shell">
-  <!-- Header / Model / Sessions -->
+  <!-- Compact Antigravity-Style Header Bar -->
   <header class="hdr">
-    <div class="hdr-row">
-      <div class="session-wrap">
-        <select id="sessionSelect" class="session-select" title="Switch Chat Session"></select>
-        <button id="btnNewSession" class="icon-btn" title="New Session">+</button>
-        <button id="btnDeleteSession" class="icon-btn" title="Delete Session">×</button>
+    <div class="hdr-bar">
+      <div class="hdr-left">
+        <span class="hdr-icon" title="Conversations">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+        </span>
+        <select id="sessionSelect" class="session-select" title="Switch Conversation"></select>
       </div>
-      <div class="hdr-actions">
-        <span id="tokenHud" class="token-hud" title="Click to compact context">0 / 32k</span>
-        <button id="btnSettings" class="icon-btn" title="Mano AI Settings">⚙</button>
+      <div class="hdr-right">
+        <button id="btnMoreMenu" class="icon-btn" title="Agent Controls, Models &amp; Token Usage">⋯</button>
+        <button id="btnNewSession" class="icon-btn" title="New Conversation">+</button>
+        <button id="btnDeleteSession" class="icon-btn" title="Delete Conversation">×</button>
       </div>
     </div>
 
-    <div class="model-row">
-      <span id="ollamaDot" class="dot offline"></span>
-      <select id="modelSelect" class="model-select" aria-label="Select Ollama model">
-        <option value="">loading…</option>
-      </select>
-      <button id="btnPullModel" class="icon-btn" title="Pull Ollama Model">↓</button>
-      <button id="btnRefreshModels" class="icon-btn" title="Refresh Ollama Models">↻</button>
-    </div>
-    <div id="capsLine" class="caps-line" style="display:none;"></div>
-
-    <div class="mode-row">
-      <div class="seg-group">
-        <button id="modeFast" class="seg-btn active" data-mode="fast">Fast</button>
-        <button id="modePlan" class="seg-btn" data-mode="plan">Plan</button>
+    <!-- Collapsible Popover Menu (Keeps Advanced Controls Cleanly Tucked Away) -->
+    <div id="morePopover" class="more-popover" style="display:none;">
+      <div class="pop-row">
+        <span id="tokenHud" class="token-hud" title="Click to compact context memory">0 / 32k</span>
+        <button id="btnPullModel" class="pop-chip-btn" title="Pull Ollama Model">Pull Model</button>
+        <button id="btnRefreshModels" class="pop-chip-btn" title="Refresh Ollama Models">Refresh</button>
+        <button id="btnSettings" class="pop-chip-btn" title="Mano AI Settings">Settings</button>
       </div>
-      <label class="pill-toggle" title="Autonomous Workspace & Terminal Tools"><input type="checkbox" id="chkAgent" checked><span>Tools</span></label>
-      <label class="pill-toggle" title="Auto-Approve Tool Execution"><input type="checkbox" id="chkAuto" checked><span>Auto</span></label>
-      <label class="pill-toggle" title="Auto-Verify & Fix LSP / Test Failures"><input type="checkbox" id="chkHeal" checked><span>Heal</span></label>
+      <div id="capsLine" class="caps-line" style="display:none;"></div>
+      <div class="pop-toggles">
+        <label class="pill-toggle" title="Autonomous Workspace &amp; Terminal Tools"><input type="checkbox" id="chkAgent" checked><span>Workspace Tools</span></label>
+        <span class="pop-hint">All 25 local tools active</span>
+      </div>
     </div>
   </header>
 
-  <!-- Live Steps & Focus HUD -->
+  <!-- Pinned Live Steps & Focus HUD -->
   <section id="taskHud" class="task-hud" style="display:none;">
     <div id="taskHudHeader" class="task-hud-hdr">
       <span class="pulse-dot"></span>
@@ -54,24 +51,24 @@
     <div id="stepsList" class="steps-list"></div>
   </section>
 
-  <!-- Chat Messages Stream -->
+  <!-- Flat Message Stream -->
   <main id="chatMessages" class="messages">
     <div id="emptyState" class="empty-state">
       <div class="hero-icon">
-        <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
-          <rect x="2.5" y="2.5" width="19" height="19" rx="5" stroke="currentColor" stroke-width="1.5" fill="currentColor" fill-opacity="0.1"/>
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+          <rect x="2.5" y="2.5" width="19" height="19" rx="5" stroke="currentColor" stroke-width="1.5" fill="currentColor" fill-opacity="0.08"/>
           <circle cx="9.1" cy="9.2" r="1.65" fill="currentColor"/>
           <circle cx="14.9" cy="9.2" r="1.65" fill="currentColor"/>
           <path d="M5.7 13.4C7.9 16.4 16.1 16.4 18.3 13.4C16.1 18.3 7.9 18.3 5.7 13.4Z" fill="currentColor"/>
         </svg>
       </div>
-      <h3>Mano AI — Unrestricted Agent</h3>
-      <p>Unrestricted local Ollama agent with unlimited rolling compaction, 25 native tools (incl. browser &amp; MCP), checkpoints, Ctrl+Alt+K inline edit &amp; Ghost Text FIM.</p>
+      <h3>Mano AI</h3>
+      <p>Local unrestricted coding agent with full workspace tools, live web search, and unlimited rolling context.</p>
       <div class="quick-grid">
         <button class="quick-btn" data-prompt="Explore this workspace architecture, entrypoints, and key files">Explore codebase</button>
         <button class="quick-btn" data-prompt="Check VS Code diagnostics (@problems) and test failures, then fix them">Fix bugs &amp; errors</button>
         <button class="quick-btn" data-prompt="Write comprehensive unit tests for this workspace and execute them">Write &amp; run tests</button>
-        <button class="quick-btn" data-prompt="/plan Design a clean implementation plan before making edits">Start Planning mode</button>
+        <button class="quick-btn" data-prompt="/plan Design a clean implementation plan before making edits">Plan architecture</button>
       </div>
     </div>
   </main>
@@ -79,26 +76,46 @@
   <!-- Review Modified Files Bar -->
   <section id="reviewBar" class="review-bar" style="display:none;">
     <div class="review-hdr">
-      <span id="reviewTitle">0 files modified</span>
+      <span id="reviewTitle">0 files changed</span>
       <div class="review-btns">
         <button id="btnAcceptTurn" class="mini-accept">Accept</button>
-        <button id="btnRevertTurn" class="mini-revert">Revert All</button>
+        <button id="btnRevertTurn" class="mini-revert">Revert</button>
       </div>
     </div>
     <div id="reviewFiles" class="review-files"></div>
   </section>
 
-  <!-- Composer -->
+  <!-- Floating Pill Composer -->
   <footer class="composer">
     <div id="acPopup" class="ac-popup" style="display:none;"></div>
     <div class="composer-box">
-      <textarea id="chatInput" rows="2" placeholder="Ask Mano AI… (@files, @problems, @git, /plan, /fix, Ctrl+V image)"></textarea>
+      <div id="chipsWrap" class="chips-wrap" style="display:none;"></div>
+      <textarea id="chatInput" rows="2" placeholder="Ask anything, @ to mention, / for actions"></textarea>
       <div class="composer-bar">
-        <div class="attach-left">
-          <button id="btnAttach" class="chip-btn" title="Attach Active File / Selection">+ Attach</button>
-          <div id="chipsWrap" class="chips-wrap"></div>
+        <div class="comp-left">
+          <button id="btnAttach" class="comp-icon-btn" title="Attach Active File or Selection">+</button>
+          <div class="seg-group" title="Execution Mode">
+            <button id="modeFast" class="seg-btn active" data-mode="fast">Fast</button>
+            <button id="modePlan" class="seg-btn" data-mode="plan">Plan</button>
+          </div>
+          <div class="model-pill-wrap" title="Select Local Ollama Model">
+            <span id="ollamaDot" class="dot offline"></span>
+            <select id="modelSelect" class="model-select" aria-label="Select Ollama model">
+              <option value="">loading…</option>
+            </select>
+          </div>
         </div>
-        <button id="btnSend" class="send-btn" title="Send (Enter)">↑</button>
+        <div class="comp-right">
+          <label class="comp-toggle" title="Auto-Approve Workspace &amp; Terminal Tools">
+            <input type="checkbox" id="chkAuto" checked>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0110 0v4"/></svg>
+          </label>
+          <label class="comp-toggle" title="Self-Heal Errors &amp; Diagnostics">
+            <input type="checkbox" id="chkHeal" checked>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+          </label>
+          <button id="btnSend" class="send-btn" title="Send (Enter)">→</button>
+        </div>
       </div>
     </div>
   </footer>

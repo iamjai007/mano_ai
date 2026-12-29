@@ -31,7 +31,7 @@ function createWindow(): void {
         minWidth: 900,
         minHeight: 600,
         frame: false,
-        backgroundColor: '#09090b',
+        backgroundColor: '#181818',
         ...(fs.existsSync(iconCandidate) ? { icon: iconCandidate } : {}),
         show: false,
         webPreferences: {

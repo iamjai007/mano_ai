@@ -20,7 +20,7 @@
   "main": "./out/extension.js",
   "contributes": {
     "viewsContainers": {
-      "activitybar": [
+      "secondarySidebar": [
         {
           "id": "mano-ai-sidebar",
           "title": "Mano AI",
@@ -71,23 +71,6 @@
       }
     ],
     "menus": {
-      "view/title": [
-        {
-          "command": "mano-ai.newSession",
-          "when": "view == mano-ai.chatView",
-          "group": "navigation"
-        },
-        {
-          "command": "mano-ai.compactContext",
-          "when": "view == mano-ai.chatView",
-          "group": "navigation"
-        },
-        {
-          "command": "mano-ai.pullModel",
-          "when": "view == mano-ai.chatView",
-          "group": "navigation"
-        }
-      ],
       "editor/context": [
         { "submenu": "mano-ai.editorSubmenu", "group": "navigation" }
       ],

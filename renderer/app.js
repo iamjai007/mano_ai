@@ -39,8 +39,8 @@ const state = {
 };
 
 // ── Shared Commercial Studio SVG Icons ────────────────────────────────────────
-const MANO_LABEL_HTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#818cf8" stroke-width="2" stroke-linejoin="round"><path d="M13.5 2L4.5 13.5H11.5L10.5 22L19.5 10.5H12.5L13.5 2Z"/></svg><span>Mano AI</span>`;
-const ICON_SEND_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>';
+const MANO_LABEL_HTML = `<span>Mano AI</span>`;
+const ICON_SEND_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>';
 const ICON_STOP_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="2.5"/></svg>';
 const TREE_CHEVRON_SVG = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>';
 
@@ -93,28 +93,29 @@ function initMonaco() {
                 base: 'vs-dark',
                 inherit: true,
                 rules: [
-                    { token: 'comment', foreground: '5c6370', fontStyle: 'italic' },
-                    { token: 'keyword', foreground: 'c792ea' },
-                    { token: 'string', foreground: '8ec07c' },
-                    { token: 'number', foreground: 'd19a66' },
-                    { token: 'type', foreground: 'e5c07b' },
-                    { token: 'function', foreground: '61afef' },
-                    { token: 'variable', foreground: 'e4e4e7' }
+                    { token: 'comment', foreground: '6A9955', fontStyle: 'italic' },
+                    { token: 'keyword', foreground: '569CD6' },
+                    { token: 'keyword.control', foreground: 'C586C0' },
+                    { token: 'string', foreground: 'CE9178' },
+                    { token: 'number', foreground: 'B5CEA8' },
+                    { token: 'type', foreground: '4EC9B0' },
+                    { token: 'function', foreground: 'DCDCAA' },
+                    { token: 'variable', foreground: '9CDCFE' }
                 ],
                 colors: {
-                    'editor.background': '#09090b',
-                    'editor.foreground': '#e4e4e7',
-                    'editorCursor.foreground': '#818cf8',
-                    'editor.lineHighlightBackground': '#11131a',
-                    'editorLineNumber.foreground': '#3f3f46',
-                    'editorLineNumber.activeForeground': '#a1a1aa',
-                    'editor.selectionBackground': '#272c44',
-                    'editor.inactiveSelectionBackground': '#1b1f2e',
-                    'editorIndentGuide.background1': '#1f222c',
-                    'editorIndentGuide.activeBackground1': '#343949',
-                    'scrollbarSlider.background': '#ffffff14',
-                    'scrollbarSlider.hoverBackground': '#ffffff24',
-                    'scrollbarSlider.activeBackground': '#6366f155'
+                    'editor.background': '#1F1F1F',
+                    'editor.foreground': '#CCCCCC',
+                    'editorCursor.foreground': '#AEAFAD',
+                    'editor.lineHighlightBackground': '#2A2D2E60',
+                    'editorLineNumber.foreground': '#6E7681',
+                    'editorLineNumber.activeForeground': '#CCCCCC',
+                    'editor.selectionBackground': '#264F78',
+                    'editor.inactiveSelectionBackground': '#3A3D41',
+                    'editorIndentGuide.background1': '#404040',
+                    'editorIndentGuide.activeBackground1': '#707070',
+                    'scrollbarSlider.background': '#79797966',
+                    'scrollbarSlider.hoverBackground': '#646464B3',
+                    'scrollbarSlider.activeBackground': '#0078D466'
                 }
             });
 
@@ -256,7 +257,69 @@ function activateTab(filePath) {
         el.classList.toggle('active', el.dataset.path === filePath);
     });
 
+    updateWindowChromeTitles(filePath);
+    refreshExplorerOutline(filePath);
     state.monacoEditor?.focus();
+}
+
+function updateWindowChromeTitles(filePath = state.activeFilePath) {
+    const titleEl = document.getElementById('titlebarWindowTitle');
+    const bcEl = document.getElementById('editorBreadcrumbBar');
+    const wsName = state.workspacePath ? (state.workspacePath.split(/[\\/]/).pop() || state.workspacePath) : 'No Workspace';
+    const fileName = filePath ? (filePath.split(/[\\/]/).pop() || filePath) : '';
+    if (titleEl) {
+        titleEl.textContent = fileName ? `${wsName} - Mano AI - ${fileName}` : `${wsName} - Mano AI`;
+    }
+    if (bcEl) {
+        if (!filePath) {
+            bcEl.style.display = 'none';
+            bcEl.innerHTML = '';
+        } else {
+            let rel = filePath;
+            if (state.workspacePath && filePath.toLowerCase().startsWith(state.workspacePath.toLowerCase())) {
+                rel = filePath.slice(state.workspacePath.length).replace(/^[\\/]+/, '');
+            }
+            const segs = rel.split(/[\\/]/).filter(Boolean);
+            bcEl.style.display = 'flex';
+            bcEl.innerHTML = segs.map((s, idx) => idx === segs.length - 1
+                ? `<span class="bc-cur">${escHtml(s)}</span>`
+                : `<span>${escHtml(s)}</span><span class="bc-sep">›</span>`).join('');
+        }
+    }
+}
+
+function updateChatHeaderTitle(items = state.uiItems) {
+    const el = document.getElementById('chatPanelTitle');
+    if (!el) return;
+    const firstUser = (items || []).find(i => i.type === 'user' && i.content);
+    if (!firstUser) {
+        el.textContent = 'New Conversation';
+        return;
+    }
+    const clean = String(firstUser.content).split('\n')[0].trim();
+    el.textContent = clean.length > 34 ? clean.slice(0, 34) + '…' : clean;
+}
+
+async function refreshExplorerOutline(filePath) {
+    const body = document.getElementById('outlineBody');
+    if (!body || body.style.display === 'none' || !filePath || !window.manoApi?.viewOutline) return;
+    try {
+        const res = await window.manoApi.viewOutline(filePath);
+        const syms = res?.symbols || [];
+        body.innerHTML = syms.length === 0
+            ? '<div>No symbols found.</div>'
+            : syms.slice(0, 40).map(s => `<div class="outline-item" data-line="${s.line}">${escHtml(s.kind)} ${escHtml(s.name)}</div>`).join('');
+        body.querySelectorAll('.outline-item').forEach(el => {
+            el.addEventListener('click', () => {
+                const ln = parseInt(el.dataset.line || '1', 10);
+                if (state.monacoEditor && ln > 0) {
+                    state.monacoEditor.revealLineInCenter(ln);
+                    state.monacoEditor.setPosition({ lineNumber: ln, column: 1 });
+                    state.monacoEditor.focus();
+                }
+            });
+        });
+    } catch {}
 }
 
 async function saveActiveFile() {
@@ -326,6 +389,7 @@ function closeTab(filePath) {
             if (Object.keys(state.openFiles).length === 0) {
                 document.getElementById('tabsBar').style.display = 'none';
             }
+            updateWindowChromeTitles(null);
             document.getElementById('statusLang').textContent = '';
             document.getElementById('statusCursor').textContent = '';
         }
@@ -563,6 +627,7 @@ async function openWorkspaceFolder(folderPath) {
     document.getElementById('workspaceLabel').textContent = name;
     document.getElementById('statusWorkspace').textContent = name;
     document.getElementById('terminalCwd').textContent = folderPath;
+    updateWindowChromeTitles(state.activeFilePath);
 
     // Persist active workspace in settings
     state.settings.lastWorkspace = folderPath;
@@ -816,7 +881,10 @@ function getEmptyChatHtml() {
         <div class="chat-empty" id="chatEmpty">
             <div class="empty-agent-halo">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-                    <path d="M13.5 2L4.5 13.5H11.5L10.5 22L19.5 10.5H12.5L13.5 2Z" stroke="#818cf8" stroke-width="1.8" stroke-linejoin="round"/>
+                    <rect x="2.5" y="2.5" width="19" height="19" rx="5" stroke="#cccccc" stroke-width="1.5" fill="#252526"/>
+                    <circle cx="9.1" cy="9.5" r="1.6" fill="#cccccc"/>
+                    <circle cx="14.9" cy="9.5" r="1.6" fill="#cccccc"/>
+                    <path d="M7.5 14C9.5 16.7 14.5 16.7 16.5 14" stroke="#cccccc" stroke-width="1.7" stroke-linecap="round"/>
                 </svg>
             </div>
             <h3>Ready to build</h3>
@@ -1077,6 +1145,7 @@ async function loadWorkspaceChat(folderPath) {
         state.lastPromptEvalCount = 0;
 
         await refreshSessionsSidebar();
+        updateChatHeaderTitle(state.uiItems);
 
         if (state.uiItems.length === 0) {
             msgs.innerHTML = getEmptyChatHtml();
@@ -1092,7 +1161,7 @@ async function loadWorkspaceChat(folderPath) {
                 row.className = 'msg-row user';
                 const restoreBtn = item.turnId ? `<button class="msg-restore-btn" data-turn="${escHtml(item.turnId)}" title="Restore workspace files to before this turn">Restore</button>` : '';
                 row.innerHTML = `
-                    <div class="msg-user-header"><div class="msg-label">You</div>${restoreBtn}</div>
+                    <div class="msg-user-header">${restoreBtn}</div>
                     <div class="msg-bubble">${escHtml(item.content)}</div>
                 `;
                 row.querySelector('.msg-restore-btn')?.addEventListener('click', () => restoreTurnCheckpoint(item.turnId));
@@ -1103,7 +1172,13 @@ async function loadWorkspaceChat(folderPath) {
                 row.innerHTML = `
                     <div class="msg-label">${MANO_LABEL_HTML}</div>
                     <div class="msg-bubble">${renderMarkdown(item.content, item.thinking || '')}</div>
+                    <div class="msg-ai-footer"><button class="msg-ai-act copy-ai-btn">Copy</button></div>
                 `;
+                row.querySelector('.copy-ai-btn')?.addEventListener('click', (e) => {
+                    navigator.clipboard?.writeText(item.content || '');
+                    e.target.textContent = 'Copied';
+                    setTimeout(() => e.target.textContent = 'Copy', 1200);
+                });
                 msgs.appendChild(row);
                 window.ManoFeatures?.colorizeCodeBlocks(row, monaco);
             } else if (item.type === 'tool') {
@@ -1152,13 +1227,14 @@ function addUserMessage(text, turnId = null) {
     row.className = 'msg-row user';
     const restoreBtn = turnId ? `<button class="msg-restore-btn" data-turn="${escHtml(turnId)}" title="Restore files edited in this turn">Restore</button>` : '';
     row.innerHTML = `
-        <div class="msg-user-header"><div class="msg-label">You</div>${restoreBtn}</div>
+        <div class="msg-user-header">${restoreBtn}</div>
         <div class="msg-bubble">${escHtml(text)}</div>
     `;
     row.querySelector('.msg-restore-btn')?.addEventListener('click', () => restoreTurnCheckpoint(turnId));
     msgs.appendChild(row);
     scrollChatBottom();
     state.uiItems.push({ type: 'user', content: text, turnId, timestamp: Date.now() });
+    updateChatHeaderTitle(state.uiItems);
 }
 
 let streamBubble = null;
@@ -1230,7 +1306,18 @@ function finishAIStream(full) {
         streamBubble = null;
     }
     const row = document.getElementById('streamRow');
-    if (row) row.id = '';
+    if (row) {
+        const footer = document.createElement('div');
+        footer.className = 'msg-ai-footer';
+        footer.innerHTML = '<button class="msg-ai-act copy-ai-btn">Copy</button><span>just now</span>';
+        footer.querySelector('.copy-ai-btn')?.addEventListener('click', (e) => {
+            navigator.clipboard?.writeText(content);
+            e.target.textContent = 'Copied';
+            setTimeout(() => e.target.textContent = 'Copy', 1200);
+        });
+        row.appendChild(footer);
+        row.id = '';
+    }
     streamRaw = '';
 
     setBtnSendIdle(document.getElementById('btnSend'));
@@ -2250,7 +2337,18 @@ function stopAgent() {
         streamBubble = null;
     }
     const row = document.getElementById('streamRow');
-    if (row) row.id = '';
+    if (row) {
+        const footer = document.createElement('div');
+        footer.className = 'msg-ai-footer';
+        footer.innerHTML = '<button class="msg-ai-act copy-ai-btn">Copy</button><span>stopped</span>';
+        footer.querySelector('.copy-ai-btn')?.addEventListener('click', (e) => {
+            navigator.clipboard?.writeText(stoppedText);
+            e.target.textContent = 'Copied';
+            setTimeout(() => e.target.textContent = 'Copy', 1200);
+        });
+        row.appendChild(footer);
+        row.id = '';
+    }
     streamRaw = '';
 
     if (stoppedText.trim()) {
@@ -3121,6 +3219,7 @@ async function clearChat() {
 
     const msgs = document.getElementById('chatMessages');
     msgs.innerHTML = getEmptyChatHtml();
+    updateChatHeaderTitle([]);
 
     setBtnSendIdle(document.getElementById('btnSend'));
     updateTokenHUD();
@@ -3750,10 +3849,122 @@ async function init() {
         document.getElementById('tbMaximize').title = s === 'maximized' ? 'Restore' : 'Maximize';
     });
 
-    // Dismiss global context menu on outside click
-    document.addEventListener('click', () => {
+    // Dismiss global context menu & top dropdowns on outside click
+    document.addEventListener('click', (e) => {
         const cm = document.getElementById('treeContextMenu');
         if (cm) cm.style.display = 'none';
+        const td = document.getElementById('topMenuDropdown');
+        if (td && !td.contains(e.target) && !e.target.closest('.menubar-item')) {
+            td.style.display = 'none';
+            document.querySelectorAll('.menubar-item.open').forEach(b => b.classList.remove('open'));
+        }
+        const pop = document.getElementById('chatMorePopover');
+        if (pop && !pop.contains(e.target) && !e.target.closest('#btnChatMoreMenu')) {
+            pop.style.display = 'none';
+        }
+    });
+
+    // Top Menubar & Layout Controls
+    const TOP_MENUS = {
+        file: [
+            { label: 'Open Folder…', sc: '', run: () => document.getElementById('btnOpenFolder')?.click() },
+            { label: 'New File…', sc: '', run: () => document.getElementById('btnNewFile')?.click() },
+            { label: 'Save', sc: 'Ctrl+S', run: () => saveActiveFile() },
+            { sep: true },
+            { label: 'Close Editor', sc: 'Ctrl+W', run: () => { if (state.activeFilePath) closeTab(state.activeFilePath); } },
+            { label: 'Exit', sc: '', run: () => window.manoApi.close() }
+        ],
+        edit: [
+            { label: 'Inline AI Edit', sc: 'Ctrl+K', run: () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true })) },
+            { label: 'Send Selection to Chat', sc: 'Ctrl+L', run: () => attachActiveFile() }
+        ],
+        selection: [
+            { label: 'Select All in Editor', sc: 'Ctrl+A', run: () => state.monacoEditor?.trigger('menu', 'editor.action.selectAll', null) }
+        ],
+        view: [
+            { label: 'Command Palette…', sc: 'Ctrl+P', run: () => openCommandPalette('>') },
+            { sep: true },
+            { label: 'Explorer', sc: '', run: () => switchSidebarView('explorer') },
+            { label: 'Search', sc: '', run: () => switchSidebarView('search') },
+            { label: 'Source Control', sc: '', run: () => switchSidebarView('git') },
+            { label: 'Conversations', sc: '', run: () => switchSidebarView('sessions') },
+            { label: 'MCP Servers', sc: '', run: () => switchSidebarView('mcp') },
+            { label: 'Browser Preview', sc: '', run: () => document.getElementById('abBrowser')?.click() }
+        ],
+        go: [
+            { label: 'Go to File…', sc: 'Ctrl+P', run: () => openCommandPalette('') }
+        ],
+        run: [
+            { label: 'Refresh Ollama Models', sc: '', run: () => refreshModels() },
+            { label: 'Settings', sc: '', run: () => openSettingsModal() }
+        ],
+        terminal: [
+            { label: 'Toggle Terminal', sc: 'Ctrl+`', run: () => toggleTerminal('terminal') },
+            { label: 'View Problems', sc: '', run: () => toggleTerminal('problems') }
+        ],
+        help: [
+            { label: 'Model & Engine Settings', sc: '', run: () => openSettingsModal() },
+            { label: 'Compact Context Memory', sc: '', run: () => { const ci = document.getElementById('chatInput'); if (ci) { ci.value = '/compact'; sendMessage(); } } }
+        ]
+    };
+    document.querySelectorAll('.menubar-item').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const key = btn.dataset.menu;
+            const dd = document.getElementById('topMenuDropdown');
+            if (!dd) return;
+            const already = btn.classList.contains('open') && dd.style.display === 'block';
+            document.querySelectorAll('.menubar-item.open').forEach(b => b.classList.remove('open'));
+            if (already) { dd.style.display = 'none'; return; }
+            btn.classList.add('open');
+            dd.style.left = `${btn.offsetLeft + 24}px`;
+            const items = TOP_MENUS[key] || [];
+            dd.innerHTML = '';
+            for (const it of items) {
+                if (it.sep) {
+                    const s = document.createElement('div');
+                    s.className = 'top-menu-sep';
+                    dd.appendChild(s);
+                } else {
+                    const b = document.createElement('button');
+                    b.className = 'top-menu-entry';
+                    b.innerHTML = `<span>${escHtml(it.label)}</span>${it.sc ? `<span class="top-menu-shortcut">${escHtml(it.sc)}</span>` : ''}`;
+                    b.addEventListener('click', () => { dd.style.display = 'none'; btn.classList.remove('open'); it.run(); });
+                    dd.appendChild(b);
+                }
+            }
+            dd.style.display = 'block';
+        });
+    });
+
+    document.getElementById('btnToggleLeftSidebar')?.addEventListener('click', (e) => {
+        const sb = document.getElementById('sidebar');
+        if (!sb) return;
+        const show = sb.style.display === 'none';
+        sb.style.display = show ? 'flex' : 'none';
+        e.currentTarget.classList.toggle('active', show);
+    });
+    document.getElementById('btnToggleBottomPanel')?.addEventListener('click', () => toggleTerminal('terminal'));
+    document.getElementById('btnToggleRightChat')?.addEventListener('click', (e) => {
+        const cp = document.getElementById('chatPanel');
+        if (!cp) return;
+        const show = cp.style.display === 'none';
+        cp.style.display = show ? 'flex' : 'none';
+        e.currentTarget.classList.toggle('active', show);
+    });
+    document.getElementById('btnOpenSettingsTop')?.addEventListener('click', openSettingsModal);
+    document.getElementById('btnChatMoreMenu')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const pop = document.getElementById('chatMorePopover');
+        if (pop) pop.style.display = pop.style.display === 'none' ? 'block' : 'none';
+    });
+    document.getElementById('btnRefreshModelsPop')?.addEventListener('click', refreshModels);
+    document.getElementById('outlineToggle')?.addEventListener('click', () => {
+        const ob = document.getElementById('outlineBody');
+        if (!ob) return;
+        const open = ob.style.display === 'none';
+        ob.style.display = open ? 'block' : 'none';
+        if (open) refreshExplorerOutline(state.activeFilePath);
     });
 
     // Clickable file:// links inside chat & artifacts

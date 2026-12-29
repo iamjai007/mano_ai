@@ -127,6 +127,13 @@ function patchProductJson(targetDir) {
     prod.configurationDefaults = {
         'workbench.colorTheme': 'Mano Obsidian',
         'workbench.startupEditor': 'none',
+        'window.titleBarStyle': 'custom',
+        'window.commandCenter': false,
+        'workbench.layoutControl.enabled': true,
+        'workbench.sideBar.location': 'left',
+        'workbench.panel.defaultLocation': 'bottom',
+        'workbench.secondarySideBar.defaultVisibility': 'visible',
+        'editor.breadcrumbs.enabled': true,
         'telemetry.telemetryLevel': 'off',
         'chat.commandCenter.enabled': false,
         'chat.disableAIFeatures': true,
@@ -137,6 +144,7 @@ function patchProductJson(targetDir) {
         'mano-ai.numCtx': 32768,
         'mano-ai.numPredict': -1,
         'mano-ai.temperature': 0.2,
+        'mano-ai.repeatPenalty': 1.12,
         'mano-ai.autoApprove': true,
         'mano-ai.selfHealing': true
     };
@@ -237,6 +245,11 @@ function embedBuiltInManoExtension(targetDir) {
     pkg.contributes = pkg.contributes || {};
     pkg.contributes.configurationDefaults = {
         'workbench.colorTheme': 'Mano Obsidian',
+        'window.titleBarStyle': 'custom',
+        'window.commandCenter': false,
+        'workbench.layoutControl.enabled': true,
+        'workbench.sideBar.location': 'left',
+        'workbench.secondarySideBar.defaultVisibility': 'visible',
         'telemetry.telemetryLevel': 'off',
         'editor.inlineSuggest.enabled': true
     };

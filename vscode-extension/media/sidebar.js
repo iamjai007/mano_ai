@@ -79,8 +79,24 @@
         isStreaming = streaming;
         const b = $('btnSend');
         b.classList.toggle('stop', streaming);
-        b.textContent = streaming ? '■' : '↑';
+        b.textContent = streaming ? '■' : '→';
         b.title = streaming ? 'Stop' : 'Send (Enter)';
+    }
+
+    function appendAssistantHtml(htmlContent, rawCopyText, timeLabel) {
+        const r = document.createElement('div');
+        r.className = 'msg ai';
+        r.innerHTML = `<div class="msg-bubble">${htmlContent}</div>
+            <div class="msg-footer">
+                <button class="msg-act-btn copy-msg-btn" title="Copy reply">Copy</button>
+                <span>${esc(timeLabel || 'just now')}</span>
+            </div>`;
+        r.querySelector('.copy-msg-btn')?.addEventListener('click', (e) => {
+            vscode.postMessage({ type: 'copyText', text: rawCopyText || r.querySelector('.msg-bubble')?.textContent || '' });
+            e.target.textContent = 'Copied';
+            setTimeout(() => e.target.textContent = 'Copy', 1200);
+        });
+        return r;
     }
 
     function appendUser(content, turnId) {
@@ -88,11 +104,8 @@
         const row = document.createElement('div');
         row.className = 'msg user';
         row.innerHTML = `
-            <div class="msg-hdr">
-                <span>You</span>
-                ${turnId ? `<button class="restore-btn" data-turn="${esc(turnId)}">Restore</button>` : ''}
-            </div>
             <div class="msg-bubble">${esc(content)}</div>
+            ${turnId ? `<div class="msg-hdr"><button class="restore-btn" data-turn="${esc(turnId)}">Restore</button></div>` : ''}
         `;
         $('chatMessages').appendChild(row);
         scrollBottom();
@@ -156,6 +169,7 @@
     function renderChips() {
         const wrap = $('chipsWrap');
         wrap.innerHTML = '';
+        wrap.style.display = attachments.length > 0 ? 'flex' : 'none';
         attachments.forEach((att, idx) => {
             const chip = document.createElement('span');
             chip.className = 'att-chip';
@@ -231,7 +245,18 @@
     $('btnDeleteSession').addEventListener('click', () => vscode.postMessage({ type: 'deleteSession', id: $('sessionSelect').value }));
     $('sessionSelect').addEventListener('change', (e) => vscode.postMessage({ type: 'switchSession', id: e.target.value }));
     $('tokenHud').addEventListener('click', () => vscode.postMessage({ type: 'compactNow' }));
-    $('btnSettings').addEventListener('click', () => vscode.postMessage({ type: 'openSettings' }));
+    $('btnSettings').addEventListener('click', () => { $('morePopover').style.display = 'none'; vscode.postMessage({ type: 'openSettings' }); });
+    $('btnMoreMenu')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const p = $('morePopover');
+        p.style.display = p.style.display === 'none' ? 'flex' : 'none';
+    });
+    document.addEventListener('click', (e) => {
+        const p = $('morePopover');
+        if (p && p.style.display !== 'none' && !p.contains(e.target) && e.target.id !== 'btnMoreMenu') {
+            p.style.display = 'none';
+        }
+    });
     $('btnPullModel')?.addEventListener('click', () => vscode.postMessage({ type: 'pullModel' }));
     $('btnRefreshModels').addEventListener('click', () => vscode.postMessage({ type: 'refreshModels' }));
     $('modelSelect').addEventListener('change', (e) => vscode.postMessage({ type: 'selectModel', model: e.target.value }));
@@ -363,10 +388,7 @@
                     for (const it of msg.uiItems) {
                         if (it.type === 'user') appendUser(it.content, it.turnId);
                         else if (it.type === 'assistant') {
-                            const r = document.createElement('div');
-                            r.className = 'msg ai';
-                            r.innerHTML = `<div class="msg-hdr"><span>Mano AI</span></div><div class="msg-bubble">${renderMarkdown(it.content, it.thinking)}</div>`;
-                            box.appendChild(r);
+                            box.appendChild(appendAssistantHtml(renderMarkdown(it.content, it.thinking), it.content, ''));
                         } else if (it.type === 'tool') {
                             box.appendChild(buildToolCard(`st_${Date.now()}_${Math.random()}`, it.toolName, it.toolArgs, it.success ? 'ok' : 'err', it.success ? 'Success' : 'Failed', it.content));
                         } else if (it.type === 'notice') {
@@ -388,7 +410,7 @@
                 streamRaw = '';
                 const r = document.createElement('div');
                 r.className = 'msg ai'; r.id = 'activeStreamRow';
-                r.innerHTML = `<div class="msg-hdr"><span>Mano AI</span></div><div class="msg-bubble" id="activeStreamBubble">…</div>`;
+                r.innerHTML = `<div class="msg-bubble" id="activeStreamBubble">…</div>`;
                 $('chatMessages').appendChild(r);
                 streamBubble = $('activeStreamBubble');
                 scrollBottom();
@@ -403,15 +425,29 @@
                 $('activeStreamRow')?.remove();
                 streamBubble = null; streamRaw = '';
                 break;
-            case 'finishStream':
+            case 'finishStream': {
+                const finalContent = msg.content || streamRaw;
                 if (streamBubble) {
-                    streamBubble.innerHTML = renderMarkdown(msg.content || streamRaw, msg.thinking);
+                    streamBubble.innerHTML = renderMarkdown(finalContent, msg.thinking);
                     streamBubble.id = '';
                 }
-                if ($('activeStreamRow')) $('activeStreamRow').id = '';
+                const rowEl = $('activeStreamRow');
+                if (rowEl) {
+                    rowEl.id = '';
+                    const footer = document.createElement('div');
+                    footer.className = 'msg-footer';
+                    footer.innerHTML = `<button class="msg-act-btn copy-msg-btn" title="Copy reply">Copy</button><span>just now</span>`;
+                    footer.querySelector('.copy-msg-btn')?.addEventListener('click', (e) => {
+                        vscode.postMessage({ type: 'copyText', text: finalContent });
+                        e.target.textContent = 'Copied';
+                        setTimeout(() => e.target.textContent = 'Copy', 1200);
+                    });
+                    rowEl.appendChild(footer);
+                }
                 streamBubble = null; streamRaw = '';
                 scrollBottom();
                 break;
+            }
             case 'stopped':
                 if (streamBubble) {
                     streamBubble.innerHTML = renderMarkdown(streamRaw + '\n\n*(Stopped by user)*');
@@ -532,7 +568,7 @@
                         $('chatInput').focus();
                     });
                     pop.appendChild(row);
-                }
+                });
                 pop.style.display = 'block';
                 break;
             }
