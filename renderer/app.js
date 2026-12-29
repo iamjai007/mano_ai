@@ -259,6 +259,7 @@ function activateTab(filePath) {
 
     updateWindowChromeTitles(filePath);
     refreshExplorerOutline(filePath);
+    refreshExplorerTimeline(filePath);
     state.monacoEditor?.focus();
 }
 
@@ -303,7 +304,11 @@ function updateChatHeaderTitle(items = state.uiItems) {
 async function refreshExplorerOutline(filePath) {
     const body = document.getElementById('outlineBody');
     const getOutlineFn = window.manoApi?.getOutline || window.manoApi?.viewOutline;
-    if (!body || body.style.display === 'none' || !filePath || !getOutlineFn) return;
+    if (!body || body.style.display === 'none') return;
+    if (!filePath || !getOutlineFn) {
+        body.innerHTML = '<div>Open a file to inspect symbols.</div>';
+        return;
+    }
     try {
         const res = await getOutlineFn(filePath);
         const syms = res?.symbols || [];
@@ -320,7 +325,75 @@ async function refreshExplorerOutline(filePath) {
                 }
             });
         });
-    } catch {}
+    } catch {
+        body.innerHTML = '<div>Unable to read outline.</div>';
+    }
+}
+
+async function refreshExplorerTimeline(filePath = state.activeFilePath) {
+    const body = document.getElementById('timelineBody');
+    if (!body || body.style.display === 'none') return;
+    if (!state.workspacePath || !window.manoApi?.gitExec) {
+        body.innerHTML = '<div>Open a workspace folder to view timeline.</div>';
+        return;
+    }
+    try {
+        const args = ['log', '-n', '15', '--date=short', '--pretty=format:%h|%ad|%s'];
+        if (filePath && filePath.toLowerCase().startsWith(state.workspacePath.toLowerCase())) {
+            const rel = filePath.slice(state.workspacePath.length).replace(/^[\\/]+/, '').replace(/\\/g, '/');
+            if (rel) args.push('--', rel);
+        }
+        const res = await window.manoApi.gitExec(state.workspacePath, args);
+        const raw = (res?.output || '').trim();
+        if (!res?.success || !raw) {
+            body.innerHTML = `<div>${/not a git repository/i.test(res?.error || '') ? 'Not a Git repository.' : 'No Git commit history found.'}</div>`;
+            return;
+        }
+        const rows = raw.split(/\r?\n/).filter(Boolean);
+        body.innerHTML = rows.map(line => {
+            const [hash, date, ...msgParts] = line.split('|');
+            const msg = msgParts.join('|') || '(commit)';
+            return `<div class="outline-item timeline-commit-row" data-hash="${escHtml(hash || '')}" title="${escHtml((date || '') + ' — ' + msg)}"><span class="timeline-hash">${escHtml(hash || '')}</span>${escHtml(msg)}</div>`;
+        }).join('');
+        body.querySelectorAll('.timeline-commit-row').forEach(el => {
+            el.addEventListener('click', async () => {
+                const h = el.dataset.hash;
+                if (!h) return;
+                const showRes = await window.manoApi.gitExec(state.workspacePath, ['show', '--stat', '--patch', h]);
+                const md = `# Commit \`${h}\`\n\n\`\`\`diff\n${(showRes?.output || showRes?.error || '').slice(0, 24000)}\n\`\`\``;
+                window.ManoFeatures?.showArtifactInEditor(`Commit ${h}`, md, {
+                    showProceed: false,
+                    nextCodeIdFn: () => ++state.codeIdx,
+                    escHtml,
+                    monacoRef: monaco
+                });
+            });
+        });
+    } catch {
+        body.innerHTML = '<div>Unable to load Git timeline.</div>';
+    }
+}
+
+async function promptGoToLine() {
+    if (!state.monacoEditor || !state.activeFilePath) {
+        showToast('Open a file first to jump to a line', 'info');
+        return;
+    }
+    const maxLine = state.monacoEditor.getModel()?.getLineCount() || 1;
+    const ans = await showInputModal({
+        title: 'Go to Line',
+        desc: `Enter a line number (1 – ${maxLine})`,
+        placeholder: 'e.g. 42',
+        defaultValue: String(state.monacoEditor.getPosition()?.lineNumber || 1),
+        confirmText: 'Jump'
+    });
+    const ln = parseInt(String(ans || ''), 10);
+    if (Number.isFinite(ln) && ln >= 1) {
+        const clamped = Math.min(ln, maxLine);
+        state.monacoEditor.revealLineInCenter(clamped);
+        state.monacoEditor.setPosition({ lineNumber: clamped, column: 1 });
+        state.monacoEditor.focus();
+    }
 }
 
 async function saveActiveFile() {
@@ -3360,13 +3433,28 @@ async function clearChat() {
 }
 
 // ── Multi-File, Range & Image Attachments ─────────────────────────────────────
-function attachActiveFile() {
+async function attachActiveFile() {
     if (!state.activeFilePath || !state.openFiles[state.activeFilePath]) {
         if (state.monacoEditor && state.activeFilePath) {
             const content = state.monacoEditor.getValue();
             const fileName = state.activeFilePath.split(/[\\/]/).pop();
             setAttachment(fileName, content);
+            return;
         }
+        const ci = document.getElementById('chatInput');
+        if (state.workspacePath && ci) {
+            const v = ci.value;
+            ci.value = v + (v && !/\s$/.test(v) ? ' ' : '') + '@';
+            ci.focus();
+            ci.dispatchEvent(new Event('input'));
+        } else {
+            showToast('Open a workspace folder or file first to attach context', 'info');
+        }
+        return;
+    }
+    const sel = state.monacoEditor?.getSelection();
+    if (sel && !sel.isEmpty()) {
+        attachEditorSelectionRange();
         return;
     }
     const fileName = state.activeFilePath.split(/[\\/]/).pop();
@@ -3522,7 +3610,12 @@ function copyCode(id) {
 
 function insertCodeToEditor(id) {
     const el = document.getElementById(`cb${id}`);
-    if (!el || !state.monacoEditor) return;
+    if (!el) return;
+    if (!state.monacoEditor || !state.activeFilePath) {
+        newFileFromCode(id, 'txt');
+        showToast('Created new editor tab with snippet', 'info');
+        return;
+    }
     const selection = state.monacoEditor.getSelection();
     state.monacoEditor.executeEdits('insert', [{
         range: selection,
@@ -3946,11 +4039,14 @@ function toggleTerminal(tabName = 'terminal') {
     const isVisible = panel.style.display !== 'none';
     if (tabName === 'problems') {
         panel.style.display = 'flex';
+        document.getElementById('btnToggleBottomPanel')?.classList.add('active');
         switchBottomTab('problems');
         return;
     }
-    panel.style.display = isVisible ? 'none' : 'flex';
-    if (!isVisible) {
+    const show = !isVisible;
+    panel.style.display = show ? 'flex' : 'none';
+    document.getElementById('btnToggleBottomPanel')?.classList.toggle('active', show);
+    if (show) {
         switchBottomTab('terminal');
         document.getElementById('terminalInput').focus();
     }
@@ -4001,44 +4097,65 @@ async function init() {
     // Top Menubar & Layout Controls
     const TOP_MENUS = {
         file: [
-            { label: 'Open Folder…', sc: '', run: () => document.getElementById('btnOpenFolder')?.click() },
             { label: 'New File…', sc: '', run: () => document.getElementById('btnNewFile')?.click() },
+            { label: 'New Folder…', sc: '', run: () => document.getElementById('btnNewFolder')?.click() },
+            { label: 'Open Folder…', sc: '', run: () => document.getElementById('btnOpenFolder')?.click() },
             { label: 'Save', sc: 'Ctrl+S', run: () => saveActiveFile() },
             { sep: true },
-            { label: 'Close Editor', sc: 'Ctrl+W', run: () => { if (state.activeFilePath) closeTab(state.activeFilePath); } },
+            { label: 'Close Editor', sc: 'Ctrl+W', run: () => { if (state.activeFilePath) closeTab(state.activeFilePath); else showToast('No open editor tab', 'info'); } },
             { label: 'Exit', sc: '', run: () => window.manoApi.close() }
         ],
         edit: [
-            { label: 'Inline AI Edit', sc: 'Ctrl+K', run: () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true })) },
+            { label: 'Undo', sc: 'Ctrl+Z', run: () => state.monacoEditor?.trigger('menu', 'undo', null) },
+            { label: 'Redo', sc: 'Ctrl+Y', run: () => state.monacoEditor?.trigger('menu', 'redo', null) },
+            { sep: true },
+            { label: 'Find in File', sc: 'Ctrl+F', run: () => { state.monacoEditor?.focus(); state.monacoEditor?.trigger('menu', 'actions.find', null); } },
+            { label: 'Inline AI Edit', sc: 'Ctrl+K', run: () => openInlineEditWidget() },
             { label: 'Send Selection to Chat', sc: 'Ctrl+L', run: () => attachActiveFile() }
         ],
         selection: [
-            { label: 'Select All in Editor', sc: 'Ctrl+A', run: () => state.monacoEditor?.trigger('menu', 'editor.action.selectAll', null) }
+            { label: 'Select All in Editor', sc: 'Ctrl+A', run: () => { state.monacoEditor?.focus(); state.monacoEditor?.trigger('menu', 'editor.action.selectAll', null); } },
+            { label: 'Toggle Line Comment', sc: 'Ctrl+/', run: () => { state.monacoEditor?.focus(); state.monacoEditor?.trigger('menu', 'editor.action.commentLine', null); } }
         ],
         view: [
-            { label: 'Command Palette…', sc: 'Ctrl+P', run: () => openCommandPalette('>') },
+            { label: 'Command Palette…', sc: 'Ctrl+Shift+P', run: () => openCommandPalette('>') },
             { sep: true },
             { label: 'Explorer', sc: '', run: () => switchSidebarView('explorer') },
             { label: 'Search', sc: '', run: () => switchSidebarView('search') },
             { label: 'Source Control', sc: '', run: () => switchSidebarView('git') },
             { label: 'Conversations', sc: '', run: () => switchSidebarView('sessions') },
             { label: 'MCP Servers', sc: '', run: () => switchSidebarView('mcp') },
-            { label: 'Browser Preview', sc: '', run: () => document.getElementById('abBrowser')?.click() }
+            { label: 'Browser Preview', sc: '', run: () => document.getElementById('abBrowser')?.click() },
+            { sep: true },
+            { label: 'Toggle Left Side Bar', sc: '', run: () => document.getElementById('btnToggleLeftSidebar')?.click() },
+            { label: 'Toggle Right Agent Panel', sc: '', run: () => document.getElementById('btnToggleRightChat')?.click() }
         ],
         go: [
-            { label: 'Go to File…', sc: 'Ctrl+P', run: () => openCommandPalette('') }
+            { label: 'Go to File…', sc: 'Ctrl+P', run: () => openCommandPalette('') },
+            { label: 'Go to Line…', sc: '', run: () => promptGoToLine() },
+            { label: 'Focus Outline Symbols', sc: '', run: () => { switchSidebarView('explorer'); const ob = document.getElementById('outlineBody'); if (ob && ob.style.display === 'none') document.getElementById('outlineToggle')?.click(); } }
         ],
         run: [
-            { label: 'Refresh Ollama Models', sc: '', run: () => refreshModels() },
+            { label: 'Run Active File in Terminal', sc: '', run: () => {
+                if (!state.activeFilePath) { showToast('Open a script file to run', 'info'); return; }
+                const p = `"${state.activeFilePath}"`;
+                const cmd = /\.py$/i.test(state.activeFilePath) ? `python ${p}` : /\.(js|mjs|cjs)$/i.test(state.activeFilePath) ? `node ${p}` : /\.ps1$/i.test(state.activeFilePath) ? `powershell -File ${p}` : p;
+                const panel = document.getElementById('terminalPanel');
+                if (panel && panel.style.display === 'none') toggleTerminal('terminal');
+                runTerminalCommand(cmd);
+            } },
+            { label: 'Refresh Ollama Models', sc: '', run: () => document.getElementById('btnRefreshModels')?.click() },
             { label: 'Settings', sc: '', run: () => openSettingsModal() }
         ],
         terminal: [
             { label: 'Toggle Terminal', sc: 'Ctrl+`', run: () => toggleTerminal('terminal') },
-            { label: 'View Problems', sc: '', run: () => toggleTerminal('problems') }
+            { label: 'View Problems', sc: '', run: () => toggleTerminal('problems') },
+            { label: 'Clear Terminal Output', sc: '', run: () => document.getElementById('btnClearTerminal')?.click() }
         ],
         help: [
             { label: 'Model & Engine Settings', sc: '', run: () => openSettingsModal() },
-            { label: 'Compact Context Memory', sc: '', run: () => { const ci = document.getElementById('chatInput'); if (ci) { ci.value = '/compact'; sendMessage(); } } }
+            { label: 'Compact Context Memory', sc: '', run: () => { const ci = document.getElementById('chatInput'); if (ci) { ci.value = '/compact'; sendMessage(); } } },
+            { label: 'Keyboard Shortcuts & Actions', sc: 'Ctrl+Shift+P', run: () => openCommandPalette('>') }
         ]
     };
     document.querySelectorAll('.menubar-item').forEach(btn => {
@@ -4051,7 +4168,7 @@ async function init() {
             document.querySelectorAll('.menubar-item.open').forEach(b => b.classList.remove('open'));
             if (already) { dd.style.display = 'none'; return; }
             btn.classList.add('open');
-            dd.style.left = `${btn.offsetLeft + 24}px`;
+            dd.style.left = `${Math.max(8, Math.round(btn.getBoundingClientRect().left))}px`;
             const items = TOP_MENUS[key] || [];
             dd.innerHTML = '';
             for (const it of items) {
@@ -4092,13 +4209,28 @@ async function init() {
         const pop = document.getElementById('chatMorePopover');
         if (pop) pop.style.display = pop.style.display === 'none' ? 'block' : 'none';
     });
-    document.getElementById('btnRefreshModelsPop')?.addEventListener('click', refreshModels);
-    document.getElementById('outlineToggle')?.addEventListener('click', () => {
+    document.getElementById('btnRefreshModelsPop')?.addEventListener('click', async () => {
+        const pop = document.getElementById('chatMorePopover');
+        if (pop) pop.style.display = 'none';
+        await checkOllama();
+        await refreshModels();
+        showToast('Refreshed local & cloud models', 'info');
+    });
+    document.getElementById('outlineToggle')?.addEventListener('click', (e) => {
         const ob = document.getElementById('outlineBody');
         if (!ob) return;
         const open = ob.style.display === 'none';
         ob.style.display = open ? 'block' : 'none';
+        e.currentTarget.classList.toggle('open', open);
         if (open) refreshExplorerOutline(state.activeFilePath);
+    });
+    document.getElementById('timelineToggle')?.addEventListener('click', (e) => {
+        const tb = document.getElementById('timelineBody');
+        if (!tb) return;
+        const open = tb.style.display === 'none';
+        tb.style.display = open ? 'block' : 'none';
+        e.currentTarget.classList.toggle('open', open);
+        if (open) refreshExplorerTimeline(state.activeFilePath);
     });
 
     // Clickable file:// links inside chat & artifacts
@@ -4195,6 +4327,7 @@ async function init() {
             mcp: document.getElementById('abMcp')
         };
         if (sidebar) sidebar.style.display = 'flex';
+        document.getElementById('btnToggleLeftSidebar')?.classList.add('active');
         for (const [k, el] of Object.entries(views)) {
             if (el) el.style.display = k === viewName ? 'flex' : 'none';
             abs[k]?.classList.toggle('ab-active', k === viewName);
@@ -4210,6 +4343,7 @@ async function init() {
         const vEl = document.getElementById(viewId);
         if (sidebar && sidebar.style.display === 'flex' && vEl && vEl.style.display === 'flex') {
             sidebar.style.display = 'none';
+            document.getElementById('btnToggleLeftSidebar')?.classList.remove('active');
             document.querySelectorAll('.ab-btn[data-panel]').forEach(b => b.classList.remove('ab-active'));
         } else {
             switchSidebarView(viewName);
@@ -4392,6 +4526,14 @@ async function init() {
     });
 
     // Status bar clickable pills
+    document.getElementById('statusGitWrap')?.addEventListener('click', () => switchSidebarView('git'));
+    document.getElementById('statusWorkspaceWrap')?.addEventListener('click', doOpenFolder);
+    document.getElementById('statusBrand')?.addEventListener('click', () => openCommandPalette('>'));
+    document.getElementById('statusModelWrap')?.addEventListener('click', () => {
+        openSettingsModal();
+        setTimeout(() => document.getElementById('settingModel')?.focus(), 30);
+    });
+    document.getElementById('statusCursorWrap')?.addEventListener('click', promptGoToLine);
     document.getElementById('statusOllamaWrap')?.addEventListener('click', async () => {
         await checkOllama();
         await refreshModels();
@@ -4478,6 +4620,7 @@ async function init() {
     });
     document.getElementById('btnCloseTerminal').addEventListener('click', () => {
         document.getElementById('terminalPanel').style.display = 'none';
+        document.getElementById('btnToggleBottomPanel')?.classList.remove('active');
     });
     const termInput = document.getElementById('terminalInput');
     document.getElementById('btnRunTerminal').addEventListener('click', () => {
@@ -4519,7 +4662,11 @@ async function init() {
     document.getElementById('btnClearChat').addEventListener('click', clearChat);
     document.getElementById('btnSend').addEventListener('click', sendMessage);
     document.getElementById('btnAttachFile').addEventListener('click', attachActiveFile);
-    document.getElementById('btnRefreshModels').addEventListener('click', refreshModels);
+    document.getElementById('btnRefreshModels').addEventListener('click', async () => {
+        await checkOllama();
+        await refreshModels();
+        showToast('Refreshed Ollama & Cloud models', 'info');
+    });
 
     document.getElementById('agentModeToggle').addEventListener('change', (e) => {
         state.isAgentMode = e.target.checked;
@@ -4771,6 +4918,7 @@ async function init() {
 window.copyCode = copyCode;
 window.insertCodeToEditor = insertCodeToEditor;
 window.newFileFromCode = newFileFromCode;
+window.sendMessage = sendMessage;
 
 // Flush chat history on window unload
 window.addEventListener('beforeunload', () => {

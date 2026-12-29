@@ -367,7 +367,7 @@ export class ManoSidebarProvider implements vscode.WebviewViewProvider {
                 this._post({ type: 'reviewFiles', files: [] });
                 break;
             case 'attachActiveFile':
-                this._attachActiveEditorFile();
+                await this._attachActiveEditorFile();
                 break;
             case 'openFileRef': {
                 const raw = String(msg.file || '');
@@ -468,9 +468,31 @@ export class ManoSidebarProvider implements vscode.WebviewViewProvider {
         this._post({ type: 'autocompleteItems', items: items.slice(0, 12) });
     }
 
-    private _attachActiveEditorFile(): void {
+    private async _attachActiveEditorFile(): Promise<void> {
         const ed = vscode.window.activeTextEditor;
-        if (!ed) return;
+        if (!ed) {
+            const root = getWorkspaceRoot();
+            const uris = await vscode.workspace.findFiles('**/*', '**/{node_modules,.git,dist,out,.venv}/**', 100);
+            if (uris.length === 0) {
+                vscode.window.showInformationMessage('Mano AI: Open a file or workspace folder first to attach context.');
+                return;
+            }
+            const pick = await vscode.window.showQuickPick(
+                uris.map(u => ({
+                    label: root ? path.relative(root, u.fsPath).replace(/\\/g, '/') : path.basename(u.fsPath),
+                    description: u.fsPath,
+                    uri: u
+                })),
+                { placeHolder: 'Select a workspace file to attach to Mano AI' }
+            );
+            if (!pick) return;
+            try {
+                const raw = await fs.promises.readFile(pick.uri.fsPath, 'utf8');
+                const lines = raw.split('\n');
+                this.attachRangeToComposer(pick.label, pick.uri.fsPath, 1, lines.length, raw.slice(0, 40000));
+            } catch { /* ignore */ }
+            return;
+        }
         const sel = ed.selection;
         const name = path.basename(ed.document.fileName);
         if (!sel.isEmpty) {

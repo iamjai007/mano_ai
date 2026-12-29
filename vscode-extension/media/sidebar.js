@@ -272,8 +272,13 @@
             p.style.display = 'none';
         }
     });
-    $('btnPullModel')?.addEventListener('click', () => vscode.postMessage({ type: 'pullModel' }));
-    $('btnRefreshModels').addEventListener('click', () => vscode.postMessage({ type: 'refreshModels' }));
+    $('btnPullModel')?.addEventListener('click', () => { $('morePopover').style.display = 'none'; vscode.postMessage({ type: 'pullModel' }); });
+    $('btnRefreshModels')?.addEventListener('click', () => {
+        const b = $('btnRefreshModels');
+        if (b) b.textContent = 'Refreshing…';
+        $('morePopover').style.display = 'none';
+        vscode.postMessage({ type: 'refreshModels' });
+    });
     $('modelSelect').addEventListener('change', (e) => vscode.postMessage({ type: 'selectModel', model: e.target.value }));
     $('modeFast').addEventListener('click', () => vscode.postMessage({ type: 'setExecMode', mode: 'fast' }));
     $('modePlan').addEventListener('click', () => vscode.postMessage({ type: 'setExecMode', mode: 'plan' }));
@@ -349,6 +354,8 @@
         const msg = event.data;
         switch (msg.type) {
             case 'models': {
+                const rb = $('btnRefreshModels');
+                if (rb) rb.textContent = 'Refresh';
                 $('ollamaDot').className = (msg.online || String(msg.activeModel || '').startsWith('cloud:')) ? 'dot' : 'dot offline';
                 const sel = $('modelSelect');
                 sel.innerHTML = '';
@@ -537,17 +544,46 @@
             case 'askUserCard': {
                 const card = document.createElement('div');
                 card.className = 'ask-card';
-                card.innerHTML = `<div>${esc(msg.question)}</div><div class="ask-opts"></div>`;
+                card.innerHTML = `<div>${esc(msg.question)}</div><div class="ask-opts"></div><div class="ask-custom-row" style="display:none;gap:4px;margin-top:6px;"><input type="text" class="ask-custom-input" placeholder="Type custom reply…" style="flex:1;"><button class="ask-custom-send">Reply</button></div>`;
                 const opts = card.querySelector('.ask-opts');
-                for (const opt of (msg.options || [])) {
+                const customRow = card.querySelector('.ask-custom-row');
+                const customInput = card.querySelector('.ask-custom-input');
+                const customSend = card.querySelector('.ask-custom-send');
+                const lockCard = () => {
+                    card.querySelectorAll('button').forEach(x => { x.disabled = true; });
+                    if (customInput) customInput.disabled = true;
+                };
+                const submitReply = (val) => {
+                    lockCard();
+                    vscode.postMessage({ type: 'askUserReply', id: msg.id, answer: val });
+                };
+                const optionList = Array.isArray(msg.options) ? msg.options : [];
+                for (const opt of optionList) {
                     const b = document.createElement('button');
                     b.className = 'ask-opt'; b.textContent = opt;
-                    b.addEventListener('click', () => {
-                        card.querySelectorAll('button').forEach(x => x.disabled = true);
-                        vscode.postMessage({ type: 'askUserReply', id: msg.id, answer: opt });
-                    });
+                    b.addEventListener('click', () => submitReply(opt));
                     opts.appendChild(b);
                 }
+                if (optionList.length > 0) {
+                    const cb = document.createElement('button');
+                    cb.className = 'ask-opt'; cb.textContent = 'Custom reply…';
+                    cb.addEventListener('click', () => {
+                        if (customRow) { customRow.style.display = 'flex'; customInput?.focus(); }
+                    });
+                    opts.appendChild(cb);
+                } else if (customRow) {
+                    customRow.style.display = 'flex';
+                }
+                customSend?.addEventListener('click', () => {
+                    const v = customInput?.value?.trim();
+                    if (v) submitReply(v);
+                });
+                customInput?.addEventListener('keydown', (e) => {
+                    if (e.key === 'Enter' && customInput.value.trim()) {
+                        e.preventDefault();
+                        submitReply(customInput.value.trim());
+                    }
+                });
                 $('chatMessages').appendChild(card);
                 scrollBottom();
                 break;

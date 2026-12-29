@@ -172,6 +172,7 @@
         <button class="sidebar-acc-hdr" id="outlineToggle"><span class="acc-chev">›</span><span>Outline</span></button>
         <div class="sidebar-acc-body" id="outlineBody" style="display:none;"></div>
         <button class="sidebar-acc-hdr" id="timelineToggle"><span class="acc-chev">›</span><span>Timeline</span></button>
+        <div class="sidebar-acc-body" id="timelineBody" style="display:none;"></div>
       </div>
     </div>
 
@@ -580,17 +581,17 @@
 <!-- ── Status Bar ────────────────────────────────────────────────────────────── -->
 <footer class="status-bar">
   <div class="status-left">
-    <div class="status-pill status-git" id="statusGitWrap" style="display:none;">
+    <div class="status-pill status-git" id="statusGitWrap" title="Click to open Source Control (Git)" style="display:none; cursor:pointer;">
       <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 01-9 9"/></svg>
       <span id="statusGit">main</span>
     </div>
     <div class="status-pill" id="statusProblemsWrap" title="Click to toggle Problems panel" style="cursor:pointer;">
       <span id="statusProblemsText">0 problems</span>
     </div>
-    <div class="status-pill" id="statusWorkspaceWrap">
+    <div class="status-pill" id="statusWorkspaceWrap" title="Click to open workspace folder" style="cursor:pointer;">
       <span id="statusWorkspace">No Workspace</span>
     </div>
-    <div class="status-pill status-brand" id="statusBrand">
+    <div class="status-pill status-brand" id="statusBrand" title="Click to open Command Palette" style="cursor:pointer;">
       <span class="status-indicator-dot online"></span>
       <span>Mano AI</span>
     </div>
@@ -603,13 +604,13 @@
       <span class="status-indicator-dot" id="ollamaLed"></span>
       <span id="statusOllama">Ollama: checking…</span>
     </div>
-    <div class="status-pill model-pill" id="statusModelWrap">
+    <div class="status-pill model-pill" id="statusModelWrap" title="Click to open Model &amp; Cloud Settings" style="cursor:pointer;">
       <span id="statusModel"></span>
     </div>
     <div class="status-pill" id="statusLangWrap">
       <span id="statusLang">Plain Text</span>
     </div>
-    <div class="status-pill" id="statusCursorWrap">
+    <div class="status-pill" id="statusCursorWrap" title="Click to Go to Line" style="cursor:pointer;">
       <span id="statusCursor">Ln 1, Col 1</span>
     </div>
   </div>
