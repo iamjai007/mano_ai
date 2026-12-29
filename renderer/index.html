@@ -695,17 +695,52 @@
       </div>
 
       <div class="setting-item">
-        <label>Pull Local / Abliterated Model via Ollama</label>
+        <label>Pull Local / High-IQ / Abliterated Model via Ollama</label>
         <div class="pull-model-row">
-          <input type="text" id="pullModelInput" placeholder="e.g. huihui_ai/qwen2.5-coder-abliterate:7b">
+          <input type="text" id="pullModelInput" placeholder="e.g. gpt-oss:20b, qwen3-coder:30b, qwen2.5-coder:14b">
           <button class="btn-secondary" id="btnPullModel" type="button">Pull</button>
         </div>
         <div class="pull-presets">
-          <button type="button" class="pull-preset-chip" data-pull="huihui_ai/qwen2.5-coder-abliterate:7b">qwen2.5-coder-abliterate:7b</button>
+          <button type="button" class="pull-preset-chip" data-pull="gpt-oss:20b">gpt-oss:20b (21B MoE)</button>
+          <button type="button" class="pull-preset-chip" data-pull="qwen3-coder:30b">qwen3-coder:30b (30B MoE)</button>
+          <button type="button" class="pull-preset-chip" data-pull="qwen2.5-coder:14b">qwen2.5-coder:14b</button>
           <button type="button" class="pull-preset-chip" data-pull="dolphin3:latest">dolphin3:latest</button>
           <button type="button" class="pull-preset-chip" data-pull="qwen2.5-coder:1.5b">qwen2.5-coder:1.5b (FIM)</button>
         </div>
         <small id="pullModelStatus" class="pull-status-text"></small>
+      </div>
+
+      <div class="setting-item">
+        <label>Free Cloud AI Providers (No Credit Card · Auto-Fallback to Local)</label>
+        <small>Optional free API keys unlock frontier models in the dropdown. If rate-limited (429) or refused, Mano AI auto-switches back to local unlimited AI.</small>
+        <div class="setting-grid-2" style="margin-top:6px;">
+          <div class="setting-item">
+            <label for="settingCloudGeminiKey">Google Gemini Key (aistudio.google.com)</label>
+            <input type="password" id="settingCloudGeminiKey" placeholder="AIza… (free key)">
+          </div>
+          <div class="setting-item">
+            <label for="settingCloudGroqKey">Groq Key (console.groq.com · 120B)</label>
+            <input type="password" id="settingCloudGroqKey" placeholder="gsk_… (free key)">
+          </div>
+        </div>
+        <div class="setting-grid-3" style="margin-top:6px;">
+          <div class="setting-item">
+            <label for="settingCloudOpenRouterKey">OpenRouter Key (:free)</label>
+            <input type="password" id="settingCloudOpenRouterKey" placeholder="sk-or-…">
+          </div>
+          <div class="setting-item">
+            <label for="settingCloudCustomUrl">Custom OpenAI URL</label>
+            <input type="text" id="settingCloudCustomUrl" placeholder="https://api.mistral.ai/v1">
+          </div>
+          <div class="setting-item">
+            <label for="settingCloudCustomModel">Custom Model ID</label>
+            <input type="text" id="settingCloudCustomModel" placeholder="codestral-latest">
+          </div>
+        </div>
+        <div class="setting-item" style="margin-top:6px;">
+          <label for="settingCloudCustomKey">Custom Endpoint Bearer Key</label>
+          <input type="password" id="settingCloudCustomKey" placeholder="Optional API key for custom URL">
+        </div>
       </div>
 
       <div class="setting-item">

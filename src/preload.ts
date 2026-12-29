@@ -106,11 +106,13 @@ contextBridge.exposeInMainWorld('manoApi', {
     saveArtifact: (workspacePath: string, sessionId: string, filename: string, content: string): Promise<{ success?: boolean; path?: string; error?: string }> =>
         ipcRenderer.invoke('artifact:save', workspacePath, sessionId, filename, content),
 
-    // ── Ollama ────────────────────────────────────────────────────────────────
-    ollamaChat: (payload: { baseUrl: string; body: any }): Promise<{ success?: boolean; error?: string; aborted?: boolean }> =>
+    // ── Ollama & Cloud AI ─────────────────────────────────────────────────────
+    ollamaChat: (payload: { baseUrl: string; body: any; cloudSettings?: any }): Promise<{ success?: boolean; error?: string; statusCode?: number; aborted?: boolean }> =>
         ipcRenderer.invoke('ollama:chat', payload),
-    ollamaChatOnce: (payload: { baseUrl: string; body: any }): Promise<any> =>
+    ollamaChatOnce: (payload: { baseUrl: string; body: any; cloudSettings?: any }): Promise<any> =>
         ipcRenderer.invoke('ollama:chatOnce', payload),
+    cloudListModels: (settings?: any): Promise<any[]> =>
+        ipcRenderer.invoke('cloud:listModels', settings),
     ollamaGenerate: (payload: { baseUrl: string; body: any }): Promise<any> =>
         ipcRenderer.invoke('ollama:generate', payload),
     ollamaAbort: (): Promise<{ aborted: boolean }> => ipcRenderer.invoke('ollama:abort'),

@@ -845,6 +845,12 @@ ${transcriptSnippet}`;
         if (/^(?:<[A-Za-z_][A-Za-z0-9_ :-]{1,50}>|\{\{[A-Za-z0-9_ .-]{2,50}\}\}|\[[A-Z][A-Z0-9_ -]{2,40}\])$/.test(content)) {
             return 'placeholder';
         }
+        if (toolName === 'write_file' && !content && resolvedLookups && resolvedLookups.size > 0) {
+            const tgtName = String(toolArgs?.path || toolArgs?.file || toolArgs?.filename || '').trim();
+            if (!/(?:^|[\\/])(?:__init__\.py|\.(?:gitkeep|keep))$/i.test(tgtName)) {
+                return 'empty_after_lookup';
+            }
+        }
         const hasUnresolvedLookup = Array.isArray(allCalls) && allCalls.slice(0, idx).some(c => {
             const p = String(c?.function?.name || c?.name || '');
             if (p !== 'fetch_url' && p !== 'search_web' && p !== 'browser_action') return false;

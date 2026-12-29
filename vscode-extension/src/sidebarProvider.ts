@@ -18,6 +18,9 @@ import {
     trimChatHistory
 } from './parsers';
 import {
+    CloudSettings,
+    isCloudModel,
+    listCloudModels,
     listOllamaModels,
     probeModelCapabilities,
     rollingCompactHistory,
@@ -97,6 +100,25 @@ export class ManoSidebarProvider implements vscode.WebviewViewProvider {
         this._autoApprove = cfg.get<boolean>('autoApprove', true);
         this._selfHealing = cfg.get<boolean>('selfHealing', true);
         this._loadSessionsFromState();
+        this._context.subscriptions.push(
+            vscode.workspace.onDidChangeConfiguration((e) => {
+                if (e.affectsConfiguration('mano-ai')) {
+                    this._refreshModels().catch(() => {});
+                }
+            })
+        );
+    }
+
+    private _getCloudSettings(): CloudSettings {
+        const cfg = vscode.workspace.getConfiguration('mano-ai');
+        return {
+            cloudGeminiKey: cfg.get<string>('cloudGeminiKey', ''),
+            cloudGroqKey: cfg.get<string>('cloudGroqKey', ''),
+            cloudOpenRouterKey: cfg.get<string>('cloudOpenRouterKey', ''),
+            cloudCustomUrl: cfg.get<string>('cloudCustomUrl', ''),
+            cloudCustomKey: cfg.get<string>('cloudCustomKey', ''),
+            cloudCustomModel: cfg.get<string>('cloudCustomModel', '')
+        };
     }
 
     resolveWebviewView(webviewView: vscode.WebviewView): void {
@@ -158,7 +180,8 @@ export class ManoSidebarProvider implements vscode.WebviewViewProvider {
             numCtx: cfg.get<number>('numCtx', 32768),
             baseUrl: cfg.get<string>('ollamaUrl', 'http://127.0.0.1:11434'),
             model: cfg.get<string>('model', 'mano-uncensored:latest'),
-            force: true
+            force: true,
+            cloudSettings: this._getCloudSettings()
         });
         if (res.compacted) {
             this._chatHistory = res.chatHistory;
@@ -651,7 +674,8 @@ export class ManoSidebarProvider implements vscode.WebviewViewProvider {
                     rollingSummary: this._rollingSummary,
                     numCtx,
                     baseUrl,
-                    model: activeModel
+                    model: activeModel,
+                    cloudSettings: this._getCloudSettings()
                 });
                 if (comp.compacted) {
                     this._chatHistory = comp.chatHistory;
@@ -680,6 +704,7 @@ export class ManoSidebarProvider implements vscode.WebviewViewProvider {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             let nativeCalls: any[] = [];
 
+            const cloudSettings = this._getCloudSettings();
             const res = await streamOllamaChat(
                 baseUrl,
                 {
@@ -695,7 +720,8 @@ export class ManoSidebarProvider implements vscode.WebviewViewProvider {
                     onToolCalls: (c) => { nativeCalls = nativeCalls.concat(c); },
                     onDone: (s) => { lastStats = s; if (s.promptEvalCount) this._lastPromptEvalCount = s.promptEvalCount; }
                 },
-                this._abortController.signal
+                this._abortController.signal,
+                cloudSettings
             );
 
             if (!this._isStreaming || res.aborted) break;
@@ -705,6 +731,22 @@ export class ManoSidebarProvider implements vscode.WebviewViewProvider {
                     useNativeTools = false;
                     this._post({ type: 'discardStream' });
                     continue;
+                }
+                if (isCloudModel(activeModel)) {
+                    const availLocal = await listOllamaModels(baseUrl).catch(() => [] as string[]);
+                    const localTarget =
+                        availLocal.find(m => m.includes('gpt-oss')) ||
+                        availLocal.find(m => m.includes('mano-uncensored')) ||
+                        availLocal.find(m => m.includes('dolphin3')) ||
+                        availLocal[0] ||
+                        fallbackModel;
+                    if (localTarget && localTarget !== activeModel) {
+                        this._pushNotice(`Cloud issue (${res.error.slice(0, 120)}) — falling back seamlessly to local ${localTarget}`, 'info');
+                        activeModel = localTarget;
+                        useNativeTools = this._isAgentMode && !this._modelsWithoutNativeTools.has(activeModel.toLowerCase());
+                        this._post({ type: 'discardStream' });
+                        continue;
+                    }
                 }
                 this._post({ type: 'error', message: res.error });
                 break;
@@ -717,7 +759,7 @@ export class ManoSidebarProvider implements vscode.WebviewViewProvider {
                 if (refusalAttempts === 0) preRefusalLen = this._chatHistory.length;
                 refusalAttempts++;
                 this._post({ type: 'discardStream' });
-                if (refusalAttempts === 1) {
+                if (refusalAttempts === 1 && !isCloudModel(activeModel)) {
                     this._pushNotice('Bypassing refusal — enforcing unrestricted autonomous mode…', 'info');
                     pushDirectiveMessage(
                         this._chatHistory,
@@ -728,14 +770,17 @@ export class ManoSidebarProvider implements vscode.WebviewViewProvider {
                     let resolvedFallback = fallbackModel;
                     try {
                         const avail = await listOllamaModels(baseUrl);
-                        if (!resolvedFallback || (!avail.includes(resolvedFallback) && avail.length > 0)) {
-                            resolvedFallback = avail.find(m => /dolphin|abliterate|uncensored/i.test(m) && m !== activeModel) || resolvedFallback;
+                        const preferred = avail.find(m => m.includes('mano-uncensored'))
+                            || avail.find(m => /dolphin|abliterate|uncensored/i.test(m) && m !== activeModel);
+                        if (preferred) resolvedFallback = preferred;
+                        else if (!resolvedFallback || (!avail.includes(resolvedFallback) && avail.length > 0)) {
+                            resolvedFallback = avail.find(m => m !== activeModel) || resolvedFallback;
                         }
                     } catch { /* ignore */ }
                     if (resolvedFallback && resolvedFallback !== activeModel) {
                         activeModel = resolvedFallback;
                         useNativeTools = this._isAgentMode && !this._modelsWithoutNativeTools.has(activeModel.toLowerCase());
-                        this._pushNotice(`Refusal detected — routed turn cleanly to unrestricted model (${activeModel})`, 'info');
+                        this._pushNotice(`Refusal detected — routed turn cleanly to local unrestricted model (${activeModel})`, 'info');
                     }
                 }
                 continue;
@@ -849,7 +894,9 @@ export class ManoSidebarProvider implements vscode.WebviewViewProvider {
                             success: false,
                             output: deferReason === 'self_delete'
                                 ? `[SKIPPED SELF-DELETE]: '${tArgs.path || ''}' was just written/updated in this batch — inspect with read_file instead of deleting it.`
-                                : '[WAIT FOR LOOKUP RESULT]: Read the fetched/searched tool output above first, then call write_file / edit_file with the real extracted content (never write placeholder tokens in parallel).'
+                                : (deferReason === 'empty_after_lookup'
+                                    ? '[EMPTY CONTENT REJECTED]: You passed empty content to write_file. Read the exact fetch_url / search_web / browser_action output already returned in this conversation (not workspace grep_search!) and call write_file with the real extracted text.'
+                                    : '[WAIT FOR LOOKUP RESULT]: Read the fetched/searched tool output above first, then call write_file / edit_file with the real extracted content (never write placeholder tokens in parallel).')
                         };
                     } else if (tName === 'execute_command' && selfHealPending && !editedOrInstalledSinceFail && !isInstallPreCheck && !isReadOnlyProbe && unmodifiedExecCountSinceFail >= 1) {
                         resTool = {
@@ -1000,18 +1047,25 @@ export class ManoSidebarProvider implements vscode.WebviewViewProvider {
         const baseUrl = cfg.get<string>('ollamaUrl', 'http://127.0.0.1:11434');
         let activeModel = cfg.get<string>('model', 'mano-uncensored:latest');
         const models = await listOllamaModels(baseUrl);
-        if (models.length > 0 && !models.includes(activeModel)) {
-            const pref = models.find(m => m.includes('mano-uncensored')) || models.find(m => m.includes('dolphin3')) || models[0];
+        const cloudModels = listCloudModels(this._getCloudSettings());
+        if (models.length > 0 && !isCloudModel(activeModel) && !models.includes(activeModel)) {
+            const pref = models.find(m => m.includes('mano-uncensored')) || models.find(m => m.includes('gpt-oss')) || models.find(m => m.includes('dolphin3')) || models[0];
             activeModel = pref;
         }
-        this._post({ type: 'models', models: models.length > 0 ? models : [activeModel], activeModel, online: models.length > 0 });
+        this._post({
+            type: 'models',
+            models: models.length > 0 ? models : (isCloudModel(activeModel) ? ['mano-uncensored:latest'] : [activeModel]),
+            cloudModels,
+            activeModel,
+            online: models.length > 0
+        });
         await this._probeModel(activeModel);
     }
 
     private async _probeModel(model: string): Promise<void> {
         const cfg = vscode.workspace.getConfiguration('mano-ai');
         const baseUrl = cfg.get<string>('ollamaUrl', 'http://127.0.0.1:11434');
-        const caps = await probeModelCapabilities(baseUrl, model);
+        const caps = await probeModelCapabilities(baseUrl, model, this._getCloudSettings());
         if (caps) this._post({ type: 'modelCaps', model, caps });
     }
 

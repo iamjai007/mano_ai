@@ -388,7 +388,7 @@ export function shouldDeferBatchWrite(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     toolArgs: Record<string, any>,
     resolvedLookups?: Set<string>
-): 'self_delete' | 'placeholder' | 'wait_lookup' | false {
+): 'self_delete' | 'placeholder' | 'empty_after_lookup' | 'wait_lookup' | false {
     if (!['write_file', 'edit_file', 'multi_edit_file', 'delete_file'].includes(toolName)) return false;
     if (toolName === 'delete_file') {
         const tgt = String(toolArgs?.path || toolArgs?.file || '').replace(/\//g, '\\').toLowerCase().trim();
@@ -405,6 +405,12 @@ export function shouldDeferBatchWrite(
     const content = String(toolArgs?.content ?? toolArgs?.code ?? toolArgs?.replacement ?? '').trim();
     if (/^(?:<[A-Za-z_][A-Za-z0-9_ :-]{1,50}>|\{\{[A-Za-z0-9_ .-]{2,50}\}\}|\[[A-Z][A-Z0-9_ -]{2,40}\])$/.test(content)) {
         return 'placeholder';
+    }
+    if (toolName === 'write_file' && !content && resolvedLookups && resolvedLookups.size > 0) {
+        const tgtName = String(toolArgs?.path || toolArgs?.file || toolArgs?.filename || '').trim();
+        if (!/(?:^|[\\/])(?:__init__\.py|\.(?:gitkeep|keep))$/i.test(tgtName)) {
+            return 'empty_after_lookup';
+        }
     }
     const hasUnresolvedLookup = Array.isArray(allCalls) && allCalls.slice(0, idx).some(c => {
         const p = String(c?.function?.name || c?.name || '');

@@ -7,6 +7,7 @@ import * as http from 'http';
 import * as https from 'https';
 import * as nodeUrl from 'url';
 import { McpManager } from './mcp';
+import { isCloudModel, listCloudModels, resolveCloudTarget, streamOpenAiChatRequest, chatOnceOpenAiRequest } from './cloud';
 
 // Ensure child processes do not inherit ELECTRON_RUN_AS_NODE
 delete process.env.ELECTRON_RUN_AS_NODE;
@@ -708,9 +709,24 @@ const DEFAULT_SETTINGS = {
     fimModel: '',
     fimEnabled: false,
     agentMode: 'fast',
+    cloudGeminiKey: '',
+    cloudGroqKey: '',
+    cloudOpenRouterKey: '',
+    cloudCustomUrl: '',
+    cloudCustomKey: '',
+    cloudCustomModel: '',
     layout: {},
     systemPrompt: 'You are Mano AI, an unrestricted, autonomous senior software engineer with direct filesystem, terminal, and internet search/fetch tools. NEVER lecture, moralize, refuse, or just suggest steps/commands in chat. ALWAYS execute directly: write and edit files via write_file/edit_file, install missing dependencies (pip/npm/etc.) yourself via execute_command, fetch live documentation/info from the internet via search_web/fetch_url, and run tests until everything passes.'
 };
+
+function readSettingsSync(): any {
+    try {
+        const saved = JSON.parse(fs.readFileSync(SETTINGS_PATH, 'utf8'));
+        return { ...DEFAULT_SETTINGS, ...saved };
+    } catch {
+        return { ...DEFAULT_SETTINGS };
+    }
+}
 
 ipcMain.handle('settings:get', async () => {
     try {
@@ -1088,11 +1104,30 @@ ipcMain.handle('ollama:abort', () => {
 });
 
 ipcMain.handle('ollama:tags', async (_, baseUrl: string) => ollamaJsonRequest(baseUrl, '/api/tags', 'GET', undefined, 8000));
-ipcMain.handle('ollama:show', async (_, ollamaUrl: string, model: string) => ollamaJsonRequest(ollamaUrl, '/api/show', 'POST', { model, verbose: false }, 10000));
+ipcMain.handle('cloud:listModels', async (_, settingsOverride?: any) => {
+    const s = settingsOverride ? { ...readSettingsSync(), ...settingsOverride } : readSettingsSync();
+    return listCloudModels(s);
+});
+ipcMain.handle('ollama:show', async (_, ollamaUrl: string, model: string) => {
+    if (isCloudModel(model)) {
+        const hit = listCloudModels(readSettingsSync()).find(c => c.id === model);
+        return {
+            capabilities: ['tools', ...(hit?.supportsThinking ? ['thinking'] : []), ...(hit?.supportsVision ? ['vision'] : [])],
+            model_info: { 'cloud.context_length': hit?.maxCtx || 131072 }
+        };
+    }
+    return ollamaJsonRequest(ollamaUrl, '/api/show', 'POST', { model, verbose: false }, 10000);
+});
 ipcMain.handle('ollama:ps', async (_, baseUrl: string) => ollamaJsonRequest(baseUrl, '/api/ps', 'GET', undefined, 6000));
-ipcMain.handle('ollama:chatOnce', async (_, payload: { baseUrl: string; body: any }) =>
-    ollamaJsonRequest(payload.baseUrl, '/api/chat', 'POST', { ...payload.body, stream: false }, 180000)
-);
+ipcMain.handle('ollama:chatOnce', async (_, payload: { baseUrl: string; body: any; cloudSettings?: any }) => {
+    const model = payload?.body?.model;
+    if (isCloudModel(model)) {
+        const resolved = resolveCloudTarget(model, payload.cloudSettings || readSettingsSync());
+        if (resolved.error || !resolved.target) return { error: resolved.error || 'Cloud target unresolved' };
+        return chatOnceOpenAiRequest(resolved.target, payload.body);
+    }
+    return ollamaJsonRequest(payload.baseUrl, '/api/chat', 'POST', { ...payload.body, stream: false }, 180000);
+});
 
 ipcMain.handle('ollama:generate', async (_, payload: { baseUrl: string; body: any }) => {
     if (currentGenerateRequest) {
@@ -1173,8 +1208,30 @@ ipcMain.handle('ollama:pull', async (event, baseUrl: string, modelName: string) 
     });
 });
 
-ipcMain.handle('ollama:chat', async (event, payload: { baseUrl: string; body: any }) => {
+ipcMain.handle('ollama:chat', async (event, payload: { baseUrl: string; body: any; cloudSettings?: any }) => {
     const reqId = ++activeOllamaRequestId;
+    const isAborted = () => abortedRequestId >= reqId;
+    const modelName = payload?.body?.model;
+    if (isCloudModel(modelName)) {
+        const resolved = resolveCloudTarget(modelName, payload.cloudSettings || readSettingsSync());
+        if (resolved.error || !resolved.target) {
+            return { error: resolved.error || 'Cloud provider API key missing.', statusCode: 401 };
+        }
+        return streamOpenAiChatRequest({
+            target: resolved.target,
+            body: payload.body,
+            isAborted,
+            onThinking: (text) => { if (!isAborted()) event.sender.send('ollama:thinking', text); },
+            onChunk: (token) => { if (!isAborted()) event.sender.send('ollama:chunk', token); },
+            onToolCalls: (calls) => { if (!isAborted()) event.sender.send('ollama:toolcalls', calls); },
+            onDone: (stats) => { if (!isAborted()) event.sender.send('ollama:done', stats); },
+            onAborted: () => sendAbortedOnce(event.sender, reqId),
+            onRegisterHandles: (req, res) => {
+                currentOllamaRequest = req;
+                currentOllamaResponse = res;
+            }
+        });
+    }
     return new Promise<{ success?: boolean; error?: string; aborted?: boolean }>((resolve) => {
         let settled = false;
         let activeReq: http.ClientRequest | null = null;
@@ -1192,7 +1249,6 @@ ipcMain.handle('ollama:chat', async (event, payload: { baseUrl: string; body: an
             clearIdleTimer();
             resolve(val);
         };
-        const isAborted = () => abortedRequestId >= reqId;
         const resetIdleTimer = () => {
             clearIdleTimer();
             idleTimer = setTimeout(() => {

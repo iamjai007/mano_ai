@@ -334,14 +334,29 @@
         const msg = event.data;
         switch (msg.type) {
             case 'models': {
-                $('ollamaDot').className = msg.online ? 'dot' : 'dot offline';
+                $('ollamaDot').className = (msg.online || String(msg.activeModel || '').startsWith('cloud:')) ? 'dot' : 'dot offline';
                 const sel = $('modelSelect');
                 sel.innerHTML = '';
-                for (const m of msg.models) {
+                const localGroup = document.createElement('optgroup');
+                localGroup.label = 'Local Unlimited (Ollama)';
+                for (const m of (msg.models || [])) {
                     const o = document.createElement('option');
                     o.value = m; o.textContent = m;
                     if (m === msg.activeModel) o.selected = true;
-                    sel.appendChild(o);
+                    localGroup.appendChild(o);
+                }
+                sel.appendChild(localGroup);
+                if (Array.isArray(msg.cloudModels) && msg.cloudModels.length > 0) {
+                    const cloudGroup = document.createElement('optgroup');
+                    cloudGroup.label = 'Free Cloud AI (High-IQ)';
+                    for (const cm of msg.cloudModels) {
+                        const o = document.createElement('option');
+                        o.value = cm.id;
+                        o.textContent = `☁ ${cm.label}${cm.configured ? ' ✓' : ' (add key)'}`;
+                        if (cm.id === msg.activeModel) o.selected = true;
+                        cloudGroup.appendChild(o);
+                    }
+                    sel.appendChild(cloudGroup);
                 }
                 break;
             }

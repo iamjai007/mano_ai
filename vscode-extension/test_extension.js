@@ -1,9 +1,11 @@
 const assert = require('assert');
 const fs = require('fs');
+const http = require('http');
 const os = require('os');
 const path = require('path');
 const parsers = require('./out/parsers.js');
 const mcpClient = require('./out/mcpClient.js');
+const ollamaClient = require('./out/ollamaClient.js');
 
 async function main() {
     // 1. Extract <tool_call>, markdown block, bare nested JSON, and fn() calls
@@ -136,6 +138,8 @@ async function main() {
     assert.strictEqual(parsers.shouldDeferBatchWrite([{ name: 'fetch_url', arguments: { url: 'http://x' } }, { name: 'write_file' }], 1, 'write_file', { path: 'a.txt', content: 'MANO_LIVE_99' }), 'wait_lookup');
     assert.strictEqual(parsers.shouldDeferBatchWrite([{ name: 'fetch_url', arguments: { url: 'http://x' } }, { name: 'write_file' }], 1, 'write_file', { path: 'a.txt', content: 'MANO_LIVE_99' }, new Set(['fetch_url:{"url":"http://x"}'])), false);
     assert.strictEqual(parsers.shouldDeferBatchWrite([{ name: 'write_file' }], 0, 'write_file', { path: 'a.txt', content: '{{MAGIC_TOKEN}}' }), 'placeholder');
+    assert.strictEqual(parsers.shouldDeferBatchWrite([{ name: 'write_file' }], 0, 'write_file', { path: 'a.txt', content: '' }, new Set(['fetch_url:{"url":"http://x"}'])), 'empty_after_lookup');
+    assert.strictEqual(parsers.shouldDeferBatchWrite([{ name: 'write_file' }], 0, 'write_file', { path: 'pkg/__init__.py', content: '' }, new Set(['fetch_url:{"url":"http://x"}'])), false);
     assert.strictEqual(parsers.shouldDeferBatchWrite([{ name: 'write_file', arguments: { path: 'a.txt', content: 'ok' } }, { name: 'delete_file', arguments: { path: 'a.txt' } }], 1, 'delete_file', { path: 'a.txt' }), 'self_delete');
     assert.strictEqual(parsers.shouldDeferBatchWrite([{ name: 'write_file' }], 0, 'write_file', { path: 'index.html', content: '<html><body>Hi</body></html>' }), false);
 
@@ -185,6 +189,86 @@ async function main() {
         mcpClient.stopAllMcp();
         await new Promise(r => setTimeout(r, 200));
         try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }); } catch {}
+    }
+
+    // 5. Cloud AI provider routing, OpenAI SSE tool-call assembly, and 429 quota handling
+    assert.strictEqual(ollamaClient.isCloudModel('cloud:gemini:gemini-2.5-flash'), true);
+    assert.strictEqual(ollamaClient.isCloudModel('gpt-oss:20b'), false);
+
+    const gemMissing = ollamaClient.resolveCloudTarget('cloud:gemini:gemini-2.5-flash', {});
+    assert.ok(gemMissing.error && gemMissing.error.includes('Gemini'));
+    const gemOk = ollamaClient.resolveCloudTarget('cloud:gemini:gemini-2.5-flash', { cloudGeminiKey: 'AIzaTest' });
+    assert.strictEqual(gemOk.target.endpointUrl, 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
+    assert.strictEqual(gemOk.target.apiKey, 'AIzaTest');
+
+    const groqOk = ollamaClient.resolveCloudTarget('cloud:groq:openai/gpt-oss-120b', { cloudGroqKey: 'gsk_test' });
+    assert.strictEqual(groqOk.target.endpointUrl, 'https://api.groq.com/openai/v1/chat/completions');
+    assert.strictEqual(groqOk.target.model, 'openai/gpt-oss-120b');
+
+    const mapped = ollamaClient.toOpenAiMessages([
+        { role: 'user', content: 'run it', images: ['AAAA'] },
+        { role: 'assistant', content: '', tool_calls: [{ id: 'c1', function: { name: 'write_file', arguments: { path: 'a.txt', content: 'hi' } } }] },
+        { role: 'tool', tool_name: 'write_file', content: 'Written a.txt' }
+    ]);
+    assert.strictEqual(Array.isArray(mapped[0].content), true);
+    assert.strictEqual(mapped[0].content[1].type, 'image_url');
+    assert.strictEqual(mapped[1].tool_calls[0].id, 'c1');
+    assert.strictEqual(typeof mapped[1].tool_calls[0].function.arguments, 'string');
+    assert.strictEqual(mapped[2].tool_call_id, 'c1');
+
+    let serverMode = 'ok';
+    const mockCloudSrv = http.createServer((req, res) => {
+        if (serverMode === '429') {
+            res.writeHead(429, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: 'Rate limit exceeded' } }));
+            return;
+        }
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.write('data: ' + JSON.stringify({ choices: [{ delta: { reasoning_content: 'Plan step', content: 'Checking ' } }] }) + '\n\n');
+        res.write('data: ' + JSON.stringify({ choices: [{ delta: { content: 'now.', tool_calls: [{ index: 0, id: 'call_9', function: { name: 'read_file', arguments: '{"path":' } }] } }] }) + '\n\n');
+        res.write('data: ' + JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: '"app.py"}' } }] } }], usage: { prompt_tokens: 150, completion_tokens: 42 } }) + '\n\n');
+        res.end('data: [DONE]\n\n');
+    });
+    await new Promise(r => mockCloudSrv.listen(0, '127.0.0.1', r));
+    const cloudPort = mockCloudSrv.address().port;
+    try {
+        let chunks = '';
+        let thinking = '';
+        let tCalls = [];
+        let doneStats = null;
+        const streamOk = await ollamaClient.streamOllamaChat(
+            'http://127.0.0.1:11434',
+            { model: 'cloud:custom:mock-frontier', messages: [{ role: 'user', content: 'hi' }], tools: [] },
+            {
+                onChunk: t => { chunks += t; },
+                onThinking: t => { thinking += t; },
+                onToolCalls: c => { tCalls = c; },
+                onDone: s => { doneStats = s; }
+            },
+            undefined,
+            { cloudCustomUrl: `http://127.0.0.1:${cloudPort}/v1`, cloudCustomKey: 'k', cloudCustomModel: 'mock-frontier' }
+        );
+        assert.ok(!streamOk.error);
+        assert.strictEqual(chunks, 'Checking now.');
+        assert.strictEqual(thinking, 'Plan step');
+        assert.strictEqual(tCalls.length, 1);
+        assert.strictEqual(tCalls[0].id, 'call_9');
+        assert.strictEqual(tCalls[0].function.name, 'read_file');
+        assert.deepStrictEqual(tCalls[0].function.arguments, { path: 'app.py' });
+        assert.strictEqual(doneStats.promptEvalCount, 150);
+
+        serverMode = '429';
+        const quotaErr = await ollamaClient.streamOllamaChat(
+            'http://127.0.0.1:11434',
+            { model: 'cloud:custom:mock-frontier', messages: [{ role: 'user', content: 'hi' }] },
+            { onChunk: () => {} },
+            undefined,
+            { cloudCustomUrl: `http://127.0.0.1:${cloudPort}/v1`, cloudCustomKey: 'k', cloudCustomModel: 'mock-frontier' }
+        );
+        assert.strictEqual(quotaErr.statusCode, 429);
+        assert.ok(quotaErr.error.includes('429'));
+    } finally {
+        mockCloudSrv.close();
     }
 
     console.log('VSCODE EXTENSION PARSER, COMPACTION & MCP INTEGRATION TESTS PASSED!');
