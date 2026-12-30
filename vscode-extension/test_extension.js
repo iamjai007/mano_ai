@@ -142,6 +142,9 @@ async function main() {
     assert.strictEqual(parsers.shouldDeferBatchWrite([{ name: 'write_file' }], 0, 'write_file', { path: 'pkg/__init__.py', content: '' }, new Set(['fetch_url:{"url":"http://x"}'])), false);
     assert.strictEqual(parsers.shouldDeferBatchWrite([{ name: 'write_file', arguments: { path: 'a.txt', content: 'ok' } }, { name: 'delete_file', arguments: { path: 'a.txt' } }], 1, 'delete_file', { path: 'a.txt' }), 'self_delete');
     assert.strictEqual(parsers.shouldDeferBatchWrite([{ name: 'write_file' }], 0, 'write_file', { path: 'index.html', content: '<html><body>Hi</body></html>' }), false);
+    assert.strictEqual(parsers.pickBestUncensoredModel(['gpt-oss:20b', 'mano-uncensored:latest', 'huihui_ai/gpt-oss-abliterated:latest'], 'gpt-oss:20b'), 'huihui_ai/gpt-oss-abliterated:latest');
+    assert.strictEqual(parsers.pickBestUncensoredModel(['qwen2.5-coder:latest', 'dolphin3:latest', 'mano-uncensored:latest']), 'mano-uncensored:latest');
+    assert.strictEqual(parsers.extractTextToolCalls('<tool_call>{"name":"view_repo_map","arguments":{"max_files":80}}</tool_call>').calls[0].name, 'view_repo_map');
 
     // 4. Real Stdio JSON-RPC 2.0 MCP Server integration test
     const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'mano_vsc_mcp_'));

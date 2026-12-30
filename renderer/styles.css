@@ -548,6 +548,12 @@ html, body {
 }
 .search-sidebar-input:focus { border-color: var(--accent); }
 .search-includes-input { margin-top: 5px; font-size: 11px; }
+.search-replace-row { display: flex; gap: 4px; align-items: center; margin-top: 5px; }
+.search-replace-row .search-sidebar-input { margin-top: 0; flex: 1; }
+.review-chip-wrap { display: inline-flex; align-items: center; gap: 2px; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 4px; padding-right: 2px; }
+.review-chip-wrap .review-file-chip { border: none; background: transparent; }
+.review-chip-revert { background: transparent; border: none; color: var(--text-muted); cursor: pointer; font-size: 11px; padding: 2px 4px; border-radius: 3px; }
+.review-chip-revert:hover { color: #f87171; background: rgba(248, 113, 113, 0.14); }
 .search-flag-btn { font-family: var(--font-mono); font-size: 10.5px; font-weight: 600; padding: 2px 5px; }
 .search-flag-btn.active { background: var(--accent-soft); border-color: var(--accent); color: #ffffff; }
 .search-results-wrap { flex: 1; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 3px; }

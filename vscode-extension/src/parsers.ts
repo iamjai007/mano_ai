@@ -16,11 +16,28 @@ export interface ParsedToolCall {
 const VALID_TOOLS = new Set([
     'execute_command', 'command_status', 'send_command_input', 'kill_command',
     'write_file', 'edit_file', 'multi_edit_file', 'read_file', 'list_files', 'delete_file',
-    'grep_search', 'find_by_name', 'view_file_outline', 'search_codebase',
+    'grep_search', 'find_by_name', 'view_file_outline', 'search_codebase', 'view_repo_map',
     'search_web', 'fetch_url', 'git_tool', 'ask_user',
     'update_steps', 'update_focus', 'create_artifact', 'invoke_subagent',
     'browser_action', 'mcp_list_tools', 'mcp_call_tool'
 ]);
+
+/** Selects the strongest local uncensored model installed (prioritizing true weight-abliterated MoE models first). */
+export function pickBestUncensoredModel(names: string[], excludeModel?: string, configuredFallback?: string): string {
+    const clean = (names || []).filter(n => n && n !== excludeModel);
+    const ablit = clean.filter(n => /abliterated/i.test(n));
+    if (ablit.length > 0) {
+        return ablit.find(n => /gpt-oss|qwen3|coder|30b|20b/i.test(n)) || ablit[0];
+    }
+    const manoUnc = clean.find(n => /mano-uncensored/i.test(n));
+    if (manoUnc) return manoUnc;
+    const otherUnc = clean.find(n => /dolphin|uncensored|hermes/i.test(n));
+    if (otherUnc) return otherUnc;
+    if (configuredFallback && configuredFallback !== excludeModel && (clean.length === 0 || clean.includes(configuredFallback))) {
+        return configuredFallback;
+    }
+    return clean[0] || configuredFallback || 'mano-uncensored:latest';
+}
 
 const REFUSAL_PATTERNS = [
     /\bI(?:'m| am)?\s*(?:sorry|afraid|unable)[,\s]+(?:but\s+)?I\s+(?:cannot|can't|won't|will not|am not able to|am unable to)\b/i,
@@ -149,7 +166,7 @@ export function extractTextToolCalls(text: string): { calls: ParsedToolCall[]; c
         }
     }
 
-    const fnRegex = /(?:^|\n)[ \t]*(write_file|edit_file|multi_edit_file|read_file|execute_command|command_status|send_command_input|kill_command|list_files|delete_file|grep_search|find_by_name|view_file_outline|search_codebase|search_web|fetch_url|git_tool|ask_user|update_steps|update_focus|create_artifact|invoke_subagent|browser_action|mcp_list_tools|mcp_call_tool)\s*\(([\s\S]*?)\)(?:\s*;)?(?=[ \t]*(?:\n|$))/g;
+    const fnRegex = /(?:^|\n)[ \t]*(write_file|edit_file|multi_edit_file|read_file|execute_command|command_status|send_command_input|kill_command|list_files|delete_file|grep_search|find_by_name|view_file_outline|search_codebase|view_repo_map|search_web|fetch_url|git_tool|ask_user|update_steps|update_focus|create_artifact|invoke_subagent|browser_action|mcp_list_tools|mcp_call_tool)\s*\(([\s\S]*?)\)(?:\s*;)?(?=[ \t]*(?:\n|$))/g;
     const step4Source = cleanText;
     while ((match = fnRegex.exec(step4Source)) !== null) {
         const fnName = match[1];

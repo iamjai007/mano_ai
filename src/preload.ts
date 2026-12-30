@@ -42,6 +42,10 @@ contextBridge.exposeInMainWorld('manoApi', {
         ipcRenderer.invoke('fs:findFiles', workspacePath, pattern),
     getOutline: (filePath: string): Promise<{ totalLines?: number; symbols?: { line: number; kind: string; name: string }[]; error?: string }> =>
         ipcRenderer.invoke('fs:outline', filePath),
+    getRepoMap: (workspacePath: string, maxFiles?: number): Promise<{ map?: string; filesCount?: number; error?: string }> =>
+        ipcRenderer.invoke('fs:repoMap', workspacePath, maxFiles),
+    replaceInFiles: (workspacePath: string, query: string, replacement: string, opts?: { isRegex?: boolean; caseSensitive?: boolean; includes?: string }): Promise<{ replacements?: number; filesChanged?: number; files?: string[]; error?: string }> =>
+        ipcRenderer.invoke('fs:replaceInFiles', workspacePath, query, replacement, opts),
     searchCodebase: (workspacePath: string, query: string, topK?: number): Promise<{ results: { file: string; startLine: number; endLine: number; snippet: string; score: number }[] }> =>
         ipcRenderer.invoke('search:codebase', workspacePath, query, topK),
     spillLog: (content: string, label: string): Promise<{ logPath?: string; error?: string }> =>

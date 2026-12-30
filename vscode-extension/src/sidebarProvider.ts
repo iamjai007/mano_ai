@@ -9,6 +9,7 @@ import {
     detectRefusalText,
     estimateTokens,
     extractTextToolCalls,
+    pickBestUncensoredModel,
     safeParseJson,
     shouldEnforceToolExecution,
     isDirectiveMessage,
@@ -572,6 +573,7 @@ export class ManoSidebarProvider implements vscode.WebviewViewProvider {
             globalStoragePath: this._context.globalStorageUri.fsPath,
             sessionId: this._activeSessionId,
             outputChannel: this._outputChannel,
+            cloudSettings: this._getCloudSettings(),
             inspectedFiles,
             onFileModified: (fp: string) => {
                 this._currentTurnFiles.add(fp);
@@ -652,7 +654,7 @@ export class ManoSidebarProvider implements vscode.WebviewViewProvider {
 - edit_file: {"path":"...","target":"...","replacement":"...","replace_all":false}
 - multi_edit_file: {"path":"...","edits":[{"target":"...","replacement":"..."}]}
 - read_file: {"path":"...","start_line":1,"end_line":300}
-- list_files / grep_search / find_by_name / view_file_outline / search_codebase / delete_file
+- list_files / grep_search / find_by_name / view_file_outline / search_codebase / view_repo_map / delete_file
 - execute_command / command_status / send_command_input / kill_command
 - search_web / fetch_url / browser_action / git_tool / ask_user / update_steps / update_focus / create_artifact / invoke_subagent
 - mcp_list_tools: {} / mcp_call_tool: {"server":"...","tool":"...","arguments":{}}`;
@@ -734,6 +736,7 @@ export class ManoSidebarProvider implements vscode.WebviewViewProvider {
                     messages,
                     keep_alive: keepAlive,
                     options: { num_ctx: numCtx, num_predict: numPredict, temperature, top_p: topP, top_k: topK, repeat_penalty: repeatPenalty },
+                    ...(/gpt-oss/i.test(activeModel) ? { think: this._execMode === 'plan' ? 'medium' : 'low' } : {}),
                     ...(useNativeTools && ollamaTools ? { tools: ollamaTools } : {})
                 },
                 {
@@ -756,12 +759,7 @@ export class ManoSidebarProvider implements vscode.WebviewViewProvider {
                 }
                 if (isCloudModel(activeModel)) {
                     const availLocal = await listOllamaModels(baseUrl).catch(() => [] as string[]);
-                    const localTarget =
-                        availLocal.find(m => m.includes('gpt-oss')) ||
-                        availLocal.find(m => m.includes('mano-uncensored')) ||
-                        availLocal.find(m => m.includes('dolphin3')) ||
-                        availLocal[0] ||
-                        fallbackModel;
+                    const localTarget = pickBestUncensoredModel(availLocal, activeModel, fallbackModel);
                     if (localTarget && localTarget !== activeModel) {
                         this._pushNotice(`Cloud issue (${res.error.slice(0, 120)}) — falling back seamlessly to local ${localTarget}`, 'info');
                         activeModel = localTarget;
@@ -792,12 +790,7 @@ export class ManoSidebarProvider implements vscode.WebviewViewProvider {
                     let resolvedFallback = fallbackModel;
                     try {
                         const avail = await listOllamaModels(baseUrl);
-                        const preferred = avail.find(m => m.includes('mano-uncensored'))
-                            || avail.find(m => /dolphin|abliterate|uncensored/i.test(m) && m !== activeModel);
-                        if (preferred) resolvedFallback = preferred;
-                        else if (!resolvedFallback || (!avail.includes(resolvedFallback) && avail.length > 0)) {
-                            resolvedFallback = avail.find(m => m !== activeModel) || resolvedFallback;
-                        }
+                        resolvedFallback = pickBestUncensoredModel(avail, activeModel, fallbackModel);
                     } catch { /* ignore */ }
                     if (resolvedFallback && resolvedFallback !== activeModel) {
                         activeModel = resolvedFallback;
@@ -870,7 +863,7 @@ export class ManoSidebarProvider implements vscode.WebviewViewProvider {
 
                 const READ_ONLY_BATCH_TOOLS = new Set([
                     'read_file', 'list_files', 'grep_search', 'find_by_name',
-                    'view_file_outline', 'search_codebase', 'fetch_url', 'search_web',
+                    'view_file_outline', 'search_codebase', 'view_repo_map', 'fetch_url', 'search_web',
                     'mcp_list_tools', 'command_status'
                 ]);
                 const parsedCalls = allCalls.map((c) => {
@@ -1115,8 +1108,7 @@ export class ManoSidebarProvider implements vscode.WebviewViewProvider {
         const models = await listOllamaModels(baseUrl);
         const cloudModels = listCloudModels(this._getCloudSettings());
         if (models.length > 0 && !isCloudModel(activeModel) && !models.includes(activeModel)) {
-            const pref = models.find(m => m.includes('mano-uncensored')) || models.find(m => m.includes('gpt-oss')) || models.find(m => m.includes('dolphin3')) || models[0];
-            activeModel = pref;
+            activeModel = pickBestUncensoredModel(models);
         }
         this._post({
             type: 'models',

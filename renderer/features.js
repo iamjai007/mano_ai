@@ -199,7 +199,7 @@
         return blocks;
     };
 
-    M.rollingCompactHistory = async function ({ chatHistory, rollingSummary, numCtx, baseUrl, model, getMessageChars, force = false }) {
+    M.rollingCompactHistory = async function ({ chatHistory, rollingSummary, numCtx, baseUrl, model, getMessageChars, force = false, cloudSettings = undefined }) {
         if (!Array.isArray(chatHistory) || chatHistory.length < 6) {
             return { compacted: false, chatHistory, rollingSummary };
         }
@@ -255,6 +255,7 @@ ${transcriptSnippet}`;
 
             const res = await window.manoApi.ollamaChatOnce({
                 baseUrl,
+                cloudSettings,
                 body: {
                     model,
                     messages: [{ role: 'user', content: prompt }],
@@ -869,6 +870,22 @@ ${transcriptSnippet}`;
             return !resolvedLookups.has(`${p}:${JSON.stringify(a)}`);
         });
         return hasUnresolvedLookup ? 'wait_lookup' : false;
+    };
+
+    M.pickBestUncensoredModel = function (names, excludeModel = '', configuredFallback = '') {
+        const clean = (names || []).map(x => typeof x === 'string' ? x : x?.name).filter(n => n && n !== excludeModel);
+        const ablit = clean.filter(n => /abliterated/i.test(n));
+        if (ablit.length > 0) {
+            return ablit.find(n => /gpt-oss|qwen3|coder|30b|20b/i.test(n)) || ablit[0];
+        }
+        const manoUnc = clean.find(n => /mano-uncensored/i.test(n));
+        if (manoUnc) return manoUnc;
+        const otherUnc = clean.find(n => /dolphin|uncensored|hermes/i.test(n));
+        if (otherUnc) return otherUnc;
+        if (configuredFallback && configuredFallback !== excludeModel && (clean.length === 0 || clean.includes(configuredFallback))) {
+            return configuredFallback;
+        }
+        return clean[0] || configuredFallback || 'mano-uncensored:latest';
     };
 
     global.ManoFeatures = M;

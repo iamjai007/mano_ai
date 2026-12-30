@@ -189,6 +189,10 @@
       </div>
       <div class="search-input-wrap">
         <input class="search-sidebar-input" id="searchSidebarInput" type="text" placeholder="Search text across files (Enter)…" spellcheck="false" autocomplete="off">
+        <div class="search-replace-row">
+          <input class="search-sidebar-input search-includes-input" id="searchReplaceInput" type="text" placeholder="Replace with…" spellcheck="false" autocomplete="off">
+          <button class="btn-secondary git-mini-btn" id="btnReplaceAll" title="Replace all matches in workspace">Replace All</button>
+        </div>
         <input class="search-sidebar-input search-includes-input" id="searchIncludesInput" type="text" placeholder="Filter files e.g. *.py, *.ts" spellcheck="false" autocomplete="off">
       </div>
       <div class="search-results-wrap" id="searchResultsWrap">
@@ -698,13 +702,13 @@
       <div class="setting-item">
         <label>Pull Local / High-IQ / Abliterated Model via Ollama</label>
         <div class="pull-model-row">
-          <input type="text" id="pullModelInput" placeholder="e.g. gpt-oss:20b, qwen3-coder:30b, qwen2.5-coder:14b">
+          <input type="text" id="pullModelInput" placeholder="e.g. huihui_ai/gpt-oss-abliterated, huihui_ai/qwen3-coder-abliterated:30b">
           <button class="btn-secondary" id="btnPullModel" type="button">Pull</button>
         </div>
         <div class="pull-presets">
+          <button type="button" class="pull-preset-chip" data-pull="huihui_ai/gpt-oss-abliterated">gpt-oss-abliterated (21B MoE)</button>
+          <button type="button" class="pull-preset-chip" data-pull="huihui_ai/qwen3-coder-abliterated:30b">qwen3-coder-abliterated (30B MoE)</button>
           <button type="button" class="pull-preset-chip" data-pull="gpt-oss:20b">gpt-oss:20b (21B MoE)</button>
-          <button type="button" class="pull-preset-chip" data-pull="qwen3-coder:30b">qwen3-coder:30b (30B MoE)</button>
-          <button type="button" class="pull-preset-chip" data-pull="qwen2.5-coder:14b">qwen2.5-coder:14b</button>
           <button type="button" class="pull-preset-chip" data-pull="dolphin3:latest">dolphin3:latest</button>
           <button type="button" class="pull-preset-chip" data-pull="qwen2.5-coder:1.5b">qwen2.5-coder:1.5b (FIM)</button>
         </div>

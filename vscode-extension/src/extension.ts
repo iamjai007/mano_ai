@@ -37,7 +37,7 @@ export function activate(context: vscode.ExtensionContext): void {
             const tag = await vscode.window.showInputBox({
                 title: 'Pull Ollama / High-IQ / Abliterated Model',
                 prompt: 'Enter Ollama model tag to pull locally',
-                placeHolder: 'gpt-oss:20b, qwen3-coder:30b, qwen2.5-coder:14b, or dolphin3:latest'
+                placeHolder: 'huihui_ai/gpt-oss-abliterated, huihui_ai/qwen3-coder-abliterated:30b, gpt-oss:20b, or dolphin3:latest'
             });
             if (!tag) return;
             const cfg = vscode.workspace.getConfiguration('mano-ai');

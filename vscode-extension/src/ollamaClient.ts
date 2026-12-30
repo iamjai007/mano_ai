@@ -910,3 +910,32 @@ export async function rollingCompactHistory(params: {
         ]
     };
 }
+
+/** Single-turn chat helper supporting both local Ollama and Cloud OpenAI endpoints with tool_calls. */
+export async function ollamaChatOnceWithCloud(
+    baseUrl: string,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    body: any,
+    cloudSettings?: CloudSettings
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+): Promise<{ message?: { role: string; content: string; tool_calls?: any[] }; error?: string }> {
+    const model = String(body?.model || '');
+    if (isCloudModel(model)) {
+        const resolved = resolveCloudTarget(model, cloudSettings || {});
+        if (resolved.error || !resolved.target) return { error: resolved.error || 'Cloud API key not configured.' };
+        let content = '';
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        let calls: any[] = [];
+        const sRes = await streamCloudChat(
+            resolved.target,
+            body,
+            {
+                onChunk: (t) => { content += t; },
+                onToolCalls: (c) => { calls = calls.concat(c); }
+            }
+        );
+        if (sRes.error) return { error: sRes.error };
+        return { message: { role: 'assistant', content, ...(calls.length ? { tool_calls: calls } : {}) } };
+    }
+    return ollamaJsonRequest(baseUrl, '/api/chat', 'POST', { ...body, stream: false }, 180000);
+}

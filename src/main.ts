@@ -356,6 +356,38 @@ ipcMain.handle('fs:findFiles', async (_, workspacePath: string, pattern: string)
     return { files };
 });
 
+function extractSymbolsFromLines(filePath: string, lines: string[], maxSyms = 250): { line: number; kind: string; name: string }[] {
+    const symbols: { line: number; kind: string; name: string }[] = [];
+    const ext = path.extname(filePath).toLowerCase();
+    const patterns: { kind: string; re: RegExp }[] =
+        ext === '.py'
+            ? [
+                { kind: 'class', re: /^\s*class\s+([A-Za-z_]\w*)/ },
+                { kind: 'function', re: /^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)/ }
+            ]
+            : ext === '.md'
+                ? [{ kind: 'heading', re: /^(#{1,4}\s+.+)/ }]
+                : [
+                    { kind: 'class', re: /^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?(?:class|interface|struct|enum|trait|impl)\s+([A-Za-z_]\w*)/ },
+                    { kind: 'type', re: /^\s*(?:export\s+)?type\s+([A-Za-z_]\w*)\s*=/ },
+                    { kind: 'function', re: /^\s*(?:export\s+)?(?:async\s+)?(?:function|def|fn|func)\s*\*?\s*([A-Za-z_]\w*)/ },
+                    { kind: 'const_fn', re: /^\s*(?:export\s+)?(?:const|let)\s+([A-Za-z_]\w*)\s*=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_]\w*)\s*=>/ },
+                    { kind: 'ipc', re: /^\s*ipcMain\.handle\(\s*['"]([^'"]+)['"]/ },
+                ];
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        for (const p of patterns) {
+            const m = p.re.exec(line);
+            if (m && m[1]) {
+                symbols.push({ line: i + 1, kind: p.kind, name: m[1].trim() });
+                break;
+            }
+        }
+        if (symbols.length >= maxSyms) break;
+    }
+    return symbols;
+}
+
 // Structural outline extractor (zero-dependency fast code outline)
 ipcMain.handle('fs:outline', async (_, filePath: string) => {
     try {
@@ -363,40 +395,98 @@ ipcMain.handle('fs:outline', async (_, filePath: string) => {
         if (stats.size > 2 * 1024 * 1024) return { error: 'File too large for outline (>2MB)' };
         const raw = fs.readFileSync(filePath, 'utf8');
         const lines = raw.split('\n');
-        const symbols: { line: number; kind: string; name: string }[] = [];
-        const ext = path.extname(filePath).toLowerCase();
-
-        const patterns: { kind: string; re: RegExp }[] =
-            ext === '.py'
-                ? [
-                    { kind: 'class', re: /^\s*class\s+([A-Za-z_]\w*)/ },
-                    { kind: 'function', re: /^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)/ }
-                ]
-                : ext === '.md'
-                    ? [{ kind: 'heading', re: /^(#{1,4}\s+.+)/ }]
-                    : [
-                        { kind: 'class', re: /^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?(?:class|interface|struct|enum|trait|impl)\s+([A-Za-z_]\w*)/ },
-                        { kind: 'type', re: /^\s*(?:export\s+)?type\s+([A-Za-z_]\w*)\s*=/ },
-                        { kind: 'function', re: /^\s*(?:export\s+)?(?:async\s+)?(?:function|def|fn|func)\s*\*?\s*([A-Za-z_]\w*)/ },
-                        { kind: 'const_fn', re: /^\s*(?:export\s+)?(?:const|let)\s+([A-Za-z_]\w*)\s*=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_]\w*)\s*=>/ },
-                        { kind: 'ipc', re: /^\s*ipcMain\.handle\(\s*['"]([^'"]+)['"]/ },
-                    ];
-
-        for (let i = 0; i < lines.length; i++) {
-            const line = lines[i];
-            for (const p of patterns) {
-                const m = p.re.exec(line);
-                if (m && m[1]) {
-                    symbols.push({ line: i + 1, kind: p.kind, name: m[1].trim() });
-                    break;
-                }
-            }
-            if (symbols.length >= 250) break;
-        }
-        return { totalLines: lines.length, symbols };
+        return { totalLines: lines.length, symbols: extractSymbolsFromLines(filePath, lines, 250) };
     } catch (e: any) {
         return { error: e.message };
     }
+});
+
+// Compact workspace repository symbol map (architectural overview in one call)
+ipcMain.handle('fs:repoMap', async (_, workspacePath: string, maxFiles = 120) => {
+    if (!workspacePath || !fs.existsSync(workspacePath)) return { map: '', filesCount: 0 };
+    const codeExts = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.go', '.rs', '.java', '.c', '.cpp', '.h', '.hpp', '.cs', '.rb', '.php', '.html']);
+    const linesOut: string[] = [];
+    let filesCount = 0;
+    const cap = Math.max(10, Math.min(250, maxFiles || 120));
+
+    function scan(dir: string) {
+        if (filesCount >= cap || linesOut.join('\n').length >= 12000) return;
+        let entries: fs.Dirent[] = [];
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+        entries.sort((a, b) => (a.isDirectory() === b.isDirectory() ? a.name.localeCompare(b.name) : a.isDirectory() ? -1 : 1));
+        for (const e of entries) {
+            if (filesCount >= cap || linesOut.join('\n').length >= 12000) return;
+            if (SKIP_DIRS.has(e.name)) continue;
+            const full = path.join(dir, e.name);
+            if (e.isDirectory()) scan(full);
+            else if (e.isFile() && codeExts.has(path.extname(e.name).toLowerCase())) {
+                try {
+                    const st = fs.statSync(full);
+                    if (st.size > 512 * 1024) continue;
+                    const raw = fs.readFileSync(full, 'utf8');
+                    if (raw.includes('\0')) continue;
+                    filesCount++;
+                    const fileLines = raw.split('\n');
+                    const syms = extractSymbolsFromLines(full, fileLines, 16).map(s => s.name);
+                    const rel = path.relative(workspacePath, full).replace(/\\/g, '/');
+                    linesOut.push(syms.length ? `${rel} (${fileLines.length}L): ${syms.join(', ')}` : `${rel} (${fileLines.length}L)`);
+                } catch {}
+            }
+        }
+    }
+    scan(workspacePath);
+    return { map: linesOut.join('\n'), filesCount };
+});
+
+// Workspace-wide Find & Replace across text files
+ipcMain.handle('fs:replaceInFiles', async (_, workspacePath: string, query: string, replacement: string, opts?: { isRegex?: boolean; caseSensitive?: boolean; includes?: string }) => {
+    if (!workspacePath || !query || !fs.existsSync(workspacePath)) return { replacements: 0, filesChanged: 0, files: [] };
+    let incPattern: RegExp | null = null;
+    if (opts?.includes) {
+        const cleaned = opts.includes.trim().replace(/\./g, '\\.').replace(/\*/g, '.*');
+        incPattern = new RegExp(cleaned, 'i');
+    }
+    let findRe: RegExp;
+    try {
+        const flags = opts?.caseSensitive ? 'g' : 'gi';
+        const pat = opts?.isRegex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        findRe = new RegExp(pat, flags);
+    } catch (e: any) {
+        return { error: `Invalid regex: ${e.message}` };
+    }
+    let replacements = 0;
+    const files: string[] = [];
+    const maxFiles = 250;
+
+    function walk(dir: string) {
+        if (files.length >= maxFiles) return;
+        let entries: fs.Dirent[] = [];
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+        for (const e of entries) {
+            if (SKIP_DIRS.has(e.name)) continue;
+            const full = path.join(dir, e.name);
+            if (e.isDirectory()) walk(full);
+            else if (e.isFile()) {
+                if (incPattern && !incPattern.test(e.name)) continue;
+                try {
+                    const st = fs.statSync(full);
+                    if (st.size > 2 * 1024 * 1024) continue;
+                    const raw = fs.readFileSync(full, 'utf8');
+                    if (raw.includes('\0')) continue;
+                    let count = 0;
+                    const updated = raw.replace(findRe, () => { count++; return replacement; });
+                    if (count > 0 && updated !== raw) {
+                        fs.writeFileSync(full, updated, 'utf8');
+                        replacements += count;
+                        files.push(full);
+                        if (files.length >= maxFiles) return;
+                    }
+                } catch {}
+            }
+        }
+    }
+    walk(workspacePath);
+    return { replacements, filesChanged: files.length, files };
 });
 
 // BM25 Hybrid Codebase Search (no external vector DB needed; ignores SKIP_DIRS)
